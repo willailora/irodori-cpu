@@ -36,6 +36,7 @@ const char * kUsage =
 int command_line(int argc, char ** argv) {
     const std::string command = argc > 1 ? argv[1] : "";
 #ifdef _WIN32
+    if (command == "worker" || command == "say" || command == "voice") run_at_full_speed();
     if (command == "worker") {
         _setmode(_fileno(stdin), _O_BINARY);
         _setmode(_fileno(stdout), _O_BINARY);
