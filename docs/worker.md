@@ -1,6 +1,6 @@
 # worker のプロトコル
 
-`irodori-cpu worker MODEL` は、標準入力から JSON を1行に1つずつ読み、標準出力に1行に1つずつ答えます。形式は speech.cpp の `speech worker` の音声合成と同じです。動作の記録は標準エラー出力に書きます。
+`irodori-cpu worker MODEL` は、標準入力から JSON を1行に1つずつ読み、標準出力に1行に1つずつ答えます。形式は speech.cpp の `speech worker` の音声合成と同じです。Windows でも入出力は UTF-8 で、出力の改行は LF です。動作の記録は標準エラー出力に書きます。
 
 ## 起動したとき
 

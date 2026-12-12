@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 
@@ -58,7 +59,7 @@ public:
         pad(out);
         out.append(reinterpret_cast<const char *>(data.data()), data.size() * sizeof(float));
         pad(out);
-        std::ofstream f(path, std::ios::binary);
+        std::ofstream f(std::filesystem::u8path(path), std::ios::binary);
         if (!f || !f.write(out.data(), (std::streamsize) out.size())) throw std::runtime_error("cannot write " + path);
     }
 

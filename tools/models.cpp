@@ -6,14 +6,18 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <fcntl.h>
 #include <fstream>
 #include <stdexcept>
-#include <sys/file.h>
-#include <sys/stat.h>
 #include <system_error>
 #include <thread>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include "process.h"
 #include "sha256.h"
@@ -39,7 +43,11 @@ const std::vector<CatalogModel> & catalog() {
 namespace {
 
 fs::path environment(const char * name) {
+#ifdef _WIN32
+    const wchar_t * value = _wgetenv(fs::u8path(name).c_str());
+#else
     const char * value = std::getenv(name);
+#endif
     return value ? fs::path(value) : fs::path();
 }
 
@@ -70,6 +78,32 @@ fs::path path_of(const Choice & c) {
     return model_dir() / folder / c.file->sha256 / c.file->file;
 }
 
+#ifdef _WIN32
+// Leave the empty file in place so every waiter locks the same file. Closing the handle releases the lock.
+class FileLock {
+public:
+    explicit FileLock(fs::path path) {
+        path += L".lock";
+        handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle_ == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open " + path.u8string());
+        OVERLAPPED at{};
+        if (LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &at)) return;
+        if (GetLastError() == ERROR_LOCK_VIOLATION) {
+            std::fprintf(stderr, "waiting for another process holding %s\n", path.u8string().c_str());
+            if (LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &at)) return;
+        }
+        CloseHandle(handle_);
+        throw std::runtime_error("cannot lock " + path.u8string());
+    }
+    ~FileLock() { CloseHandle(handle_); }
+    FileLock(const FileLock &) = delete;
+    FileLock & operator=(const FileLock &) = delete;
+
+private:
+    HANDLE handle_;
+};
+#else
 // speech.cpp's lock beside the file, so that the two never fetch one file at once: flock() on FILE.lock, removed by its
 // holder, and taken again when another process removed the one it waited on.
 class FileLock {
@@ -106,6 +140,7 @@ private:
     std::string path_;
     int fd_ = -1;
 };
+#endif
 
 uint64_t size_or_zero(const fs::path & p) {
     std::error_code e;
@@ -130,9 +165,14 @@ std::string sha256_of(const fs::path & p) {
 fs::path model_dir() {
     const fs::path chosen = environment("SPEECH_MODEL_DIR");
     if (!chosen.empty()) {
-        if (!chosen.is_absolute()) throw std::runtime_error("SPEECH_MODEL_DIR is " + chosen.string() + ", not an absolute path");
+        if (!chosen.is_absolute()) throw std::runtime_error("SPEECH_MODEL_DIR is " + chosen.u8string() + ", not an absolute path");
         return chosen;
     }
+#ifdef _WIN32
+    const fs::path local = environment("LOCALAPPDATA");
+    if (!local.is_absolute()) throw std::runtime_error("set SPEECH_MODEL_DIR to an absolute path when LOCALAPPDATA is unavailable");
+    return local / "speech.cpp" / "models";
+#else
     const fs::path home = environment("HOME");
     if (home.empty()) throw std::runtime_error("HOME is not set, so there is no cache folder; set SPEECH_MODEL_DIR to a folder for the models");
 #if defined(__APPLE__)
@@ -142,6 +182,7 @@ fs::path model_dir() {
     const fs::path xdg = environment("XDG_CACHE_HOME");
     return (xdg.is_absolute() ? xdg : home / ".cache") / "speech.cpp" / "models";
 #endif
+#endif
 }
 
 fs::path pull(const std::string & name) {
@@ -150,25 +191,26 @@ fs::path pull(const std::string & name) {
     std::error_code e;
     if (fs::is_regular_file(path, e)) return path;
     fs::create_directories(path.parent_path(), e);
-    if (e) throw std::runtime_error("cannot make the folder " + path.parent_path().string() + ": " + e.message());
+    if (e) throw std::runtime_error("cannot make the folder " + path.parent_path().u8string() + ": " + e.message());
     const FileLock lock(path);
     // A file is renamed into place only once it is whole and checked.
     if (fs::is_regular_file(path, e)) return path;
 
     const CatalogFile & file = *c.file;
-    const fs::path part = path.string() + ".part";
+    fs::path part = path;
+    part += ".part";
     const std::string url = "https://huggingface.co/" + c.model->repository + "/resolve/" + c.model->revision + "/" + file.file;
     if (size_or_zero(part) > file.size) fs::remove(part, e);
     const uint64_t offset = size_or_zero(part);
     std::fprintf(stderr, "fetching %s, %s (%.2f GB), from %s into %s\n", name.c_str(), file.file.c_str(), file.size / 1e9, url.c_str(),
-                 path.parent_path().c_str());
+                 path.parent_path().u8string().c_str());
     if (offset > 0) std::fprintf(stderr, "resuming at %s of %s\n", megabytes(offset).c_str(), megabytes(file.size).c_str());
     if (offset < file.size) {
         // The system's curl, so that its certificates and proxies apply and this program links no TLS library; it
         // appends to the partial file from where it stops.
         if (!on_path("curl")) throw std::runtime_error("irodori-cpu fetches models with curl, which is not on PATH; install curl, or give a model file's path");
         std::vector<std::string> args = {"curl", "--fail", "--location", "--silent", "--show-error", "--speed-limit", "1024", "--speed-time", "60",
-                                         "--continue-at", std::to_string(offset), "--output", part.string(), url};
+                                         "--continue-at", std::to_string(offset), "--output", part.u8string(), url};
         const auto started = std::chrono::steady_clock::now();
         Finished f;
         std::thread curl([&] { f = run(args, false); });
@@ -200,7 +242,7 @@ fs::path pull(const std::string & name) {
         throw std::runtime_error("the SHA-256 of the fetched " + file.file + " is " + sha256 + ", not " + file.sha256 + "; it was removed");
     }
     fs::rename(part, path, e);
-    if (e) throw std::runtime_error("cannot rename " + part.string() + ": " + e.message());
+    if (e) throw std::runtime_error("cannot rename " + part.u8string() + ": " + e.message());
     std::fprintf(stderr, "fetched %s and checked its SHA-256\n", name.c_str());
     return path;
 }
@@ -209,7 +251,7 @@ std::string model_file(const std::string & argument) {
     if (argument.size() > 5 && argument.compare(argument.size() - 5, 5, ".gguf") == 0) return argument;
     const fs::path path = path_of(choose(argument));
     std::error_code e;
-    return (fs::is_regular_file(path, e) ? path : pull(argument)).string();
+    return (fs::is_regular_file(path, e) ? path : pull(argument)).u8string();
 }
 
 }  // namespace irodori

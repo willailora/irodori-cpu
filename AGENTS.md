@@ -18,9 +18,9 @@ Muse. Earlier versions of the model are not read.
   out; a request for them gets the error `unsupported`.
 - `--precision` chooses what the DiT's and the codec's matrix products multiply, once for a run: `f32` (the default)
   the file's weights as they are, summed in float32; `bf16` weights and each product's input rounded to BF16
-  (vdpbf16ps); `int8` both in blocks of 32 with a scale each, as Q8_0, each block summed as integers (vpdpbusd). The
-  text, caption and speaker encoders and the duration predictor run f32 at every precision; the attention, norms and
-  activations are float32 throughout.
+  (vdpbf16ps or float32 FMA on AVX2); `int8` both in blocks of 32 with a scale each, as Q8_0, each block summed
+  as integers (vpdpbusd where available). The text, caption and speaker encoders and the duration predictor run
+  f32 at every precision. The attention, norms and activations are float32 throughout.
 - One binary runs both models and tells them apart by the file's keys (`irodori-tts.flow`,
   `irodori-tts.caption_condition`). It reads the F16 and Q8_0 GGUF files speech.cpp 0.16.0
   makes of them (`Irodori-TTS-1.3B-MF-v5-F16.gguf`, `Irodori-TTS-1.3B-v5-F16.gguf` and their Q8_0 files) with its own
@@ -40,8 +40,9 @@ Muse. Earlier versions of the model are not read.
 - `src/gguf.*`: the GGUF reader (the file mapped, its keys and its F32, F16, Q8_0 and BF16 tensors).
 - `src/kernels.h`: the interface every ISA's kernels fill, the precisions and the packed weight;
   `src/kernels/plain.cpp` the plain ones; `src/kernels/avx512-products.cpp` the AVX-512 matrix products of every
-  format and `src/kernels/avx512.cpp` the rest; `src/kernels/dispatch.cpp` the choice of a set for the CPU and the
-  precision. `src/numeric.h`: the rounding to half precision and BF16 and the int8 quantization that every set shares,
+  format and `src/kernels/avx512.cpp` the rest; `src/kernels/avx2/` the 256-bit products and other kernels;
+  `src/kernels/dispatch.cpp` the choice of a set for the CPU and the precision.
+  `src/numeric.h`: the rounding to half precision and BF16 and the int8 quantization that every set shares,
   so that the plain kernels multiply the same values.
 - `src/stages.*`: each request stage's time and multiply-adds, which the worker's `end` line gives.
 - `src/codec.*`: the codec's decoder, a sentence's latent to its samples at once.
@@ -92,14 +93,18 @@ Muse. Earlier versions of the model are not read.
   `cer.py` (the CER of a worker's speech on speech-bench's sentences, heard by qwen3-asr-1.7b) and `precision-runs.sh`
   (every precision's speed, memory and CER).
 
-Build with `cmake -B build && cmake --build build -j`.
+Build with `cmake -B build && cmake --build build -j`. For MSVC x64 see the README. The worker reads and writes
+UTF-8, using binary standard streams on Windows. Windows keeps the mapped views for embeddings, with clean pages
+reclaimable by the OS, and shares the system thread pool between parallel loops.
 
 ## Machines
 
-- Every kernel is written here, twice: plain C++ that runs on any CPU and is the reference in tests, and an x86 version
-  with AVX-512F/BW/VL, VNNI and BF16, the set both of Muse's hosts have. VBMI, VP2INTERSECT and AMX are not used.
+- Plain C++ runs on any CPU and is the reference in tests. Both Muse hosts use AVX-512F/BW/VL with VNNI and BF16.
+  When that set lacks an instruction for the chosen precision, AVX2 with FMA and F16C is next. Its BF16 rounds
+  both operands before float32 FMA. Its int8 uses AVX-VNNI where available and signed products via vpmaddubsw
+  otherwise. Set `IRODORI_KERNELS=avx2` to check the latter on an AVX-VNNI host, or `plain` for the reference.
 - The kernels of each ISA live in a folder of their own behind one interface; another ISA is another folder.
-- At start the CPU is read with cpuid, the kernels are chosen, and the choice is logged. A CPU without the x86 set runs
+- At start the CPU and OS vector state are checked, the kernels chosen and the choice logged. A CPU without either set runs
   the plain kernels, and says so.
 
 ### Muse's VM (measured 2026-11-02 to 2026-12-12)
@@ -320,6 +325,42 @@ development machine (2026-12-12): the median F0 and spectral centroid of the voi
 
 The caption sets the kind of voice, and the seed moves its pitch by about 15% and its timbre, so candidates differ
 within the caption. A voice file from one 12.04 s candidate is 39,168 bytes.
+
+### Windows x64 with AVX2 (2026-12-12)
+
+Windows 11 Pro, Core i9-14900K (8 P cores with SMT, 16 E cores), AVX2, FMA, F16C, AVX-VNNI and no AVX-512.
+Booted 2026-12-11 about 21:26 JST by system uptime. Windows has no Linux steal counter. MSVC 19.44 x64
+Release, local changes to 9f0f631 on windows-avx2. All precisions read Q8_0. A worker loaded a voice made
+from a 42.6 s mono reference at 48 kHz. Each request ran from writing JSON to reading the end line including
+decoding base64, excluding load and WAV writes. The common set was two short Japanese sentences (21 and 22
+characters, seeds 0 and 1) and a longer one (86 characters, seed 2), 24.44 s of speech. Each row is one pass,
+total audio divided by total time. RSS is the peak working set in GiB. Sampling and codec show their share of
+the 32-thread peak from peak.exe on this boot (1,168 GFLOPS FMA for f32 and bf16, 4,257 GOPS AVX-VNNI for
+int8, reads 26.3 GB/s). The int8 stage also includes scaling and float operations.
+
+| Model, steps | Precision | RTFx | Short | Long | RSS | Sampling | Codec |
+|---|---|---|---|---|---|---|---|
+| Small-MF, 4 | f32 | 2.047 | 1.968 | 2.097 | 3.62 | 31.6% | 30.1% |
+| Small-MF, 4 | bf16 | 1.502 | 1.431 | 1.548 | 3.76 | 27.6% | 20.1% |
+| Small-MF, 4 | int8 | 2.223 | 2.111 | 2.297 | 3.27 | 11.4% | 8.3% |
+| Small, 16 | f32 | 0.701 | 0.649 | 0.735 | 3.66 | 35.4% | 30.4% |
+| Small, 16 | bf16 | 0.536 | 0.503 | 0.557 | 3.80 | 28.2% | 20.1% |
+| Small, 16 | int8 | 0.841 | 0.776 | 0.885 | 3.30 | 12.4% | 8.2% |
+| Small, 40 | f32 | 0.323 | 0.302 | 0.338 | 3.67 | 35.1% | 30.7% |
+| Small, 40 | bf16 | 0.271 | 0.255 | 0.281 | 3.81 | 30.3% | 19.9% |
+| Small, 40 | int8 | 0.421 | 0.387 | 0.445 | 3.31 | 13.0% | 8.5% |
+
+The default stays at 32 logical threads. On the short pair the median Small-MF f32 RTFx in three rounds
+was 1.263, 1.795, 1.853 and 1.974 with 8, 16, 24 and 32 threads, without affinity. Small at 16 steps and
+int8 gave 0.739, 0.770 and 0.787 with 16, 24 and 32 in one pass. In three alternating runs at 8 threads,
+reusing the Windows pool cut the 21-character request's median from 4.283 to 3.833 s (Small-MF f32).
+BF16 rounding and widening on AVX2 cost time in all three configurations.
+
+On the same 21-character request at 8 threads, Small-MF f32, alternating plain and AVX2 three times on
+the final build gave median RTFx 0.03150 and 1.242 (39.4 times). The plain products are serial. Both
+produced 216,960 PCM16 samples, 87.32 dB apart with a peak difference of 3 units. The kernel check
+passed all 60 comparisons with and without AVX-VNNI. All 16 int8 cases matched exactly. This compares
+with plain on the same machine. The official stage dumps and an AVX-512 machine were unavailable here.
 
 ### Open questions
 

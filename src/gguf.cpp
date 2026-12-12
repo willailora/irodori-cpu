@@ -3,10 +3,16 @@
 #include <cstring>
 #include <stdexcept>
 
+#ifdef _WIN32
+#include <filesystem>
+#include <memory>
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 namespace irodori {
 
@@ -135,6 +141,23 @@ const Q8Block * Tensor::q8_0() const {
 }
 
 Gguf::Gguf(const std::string & path) : path_(path) {
+#ifdef _WIN32
+    HANDLE file = CreateFileW(std::filesystem::u8path(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open " + path);
+    LARGE_INTEGER size;
+    if (!GetFileSizeEx(file, &size)) {
+        CloseHandle(file);
+        throw std::runtime_error("cannot stat " + path);
+    }
+    size_ = (size_t) size.QuadPart;
+    HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    CloseHandle(file);
+    if (!mapping) throw std::runtime_error("cannot map " + path);
+    map_ = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(mapping);
+    if (!map_) throw std::runtime_error("cannot map " + path);
+    std::unique_ptr<void, decltype(&UnmapViewOfFile)> view(map_, UnmapViewOfFile);
+#else
     const int fd = open(path.c_str(), O_RDONLY);
     if (fd < 0) throw std::runtime_error("cannot open " + path);
     struct stat st;
@@ -149,6 +172,7 @@ Gguf::Gguf(const std::string & path) : path_(path) {
         map_ = nullptr;
         throw std::runtime_error("cannot map " + path);
     }
+#endif
     const auto * base = static_cast<const uint8_t *>(map_);
     Reader r(base, size_, path_);
     if (r.get<uint32_t>() != 0x46554747) throw std::runtime_error(path + " is not a GGUF file");
@@ -187,15 +211,26 @@ Gguf::Gguf(const std::string & path) : path_(path) {
         if (data + info.offset + t.bytes > size_) throw std::runtime_error(info.name + " runs past the end of " + path);
         tensors_.emplace(info.name, std::move(t));
     }
+#ifdef _WIN32
+    view.release();
+#endif
 }
 
 Gguf::~Gguf() {
+#ifdef _WIN32
+    if (map_) UnmapViewOfFile(map_);
+#else
     if (map_) munmap(map_, size_);
+#endif
 }
 
 void Gguf::release() const {
+#ifdef _WIN32
+    // Windows reclaims clean mapped pages under pressure. The embedding rows still need the view.
+#else
     // The pages of a private read-only file mapping are dropped and read from the file again on the next access.
     if (map_ && madvise(map_, size_, MADV_DONTNEED) != 0) throw std::runtime_error("cannot release the pages of " + path_);
+#endif
 }
 
 const Tensor & Gguf::tensor(const std::string & name) const {

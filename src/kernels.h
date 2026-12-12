@@ -42,7 +42,7 @@ struct Packed {
     const void * values = nullptr;  // into `store`, or into the file when the set reads it as it is
     std::vector<uint8_t> store;
     std::vector<float> scales;    // int8: a scale per output channel, block of inputs and tap
-    std::vector<int32_t> sums;    // int8, AVX-512's layout: 128 times the sum of each such block's values
+    std::vector<int32_t> sums;    // int8, x86 layouts: 128 times the sum of each such block's values
 };
 
 /*
@@ -77,8 +77,8 @@ struct Kernels {
 const Kernels & plain_kernels();
 
 /**
- * The fastest set this CPU runs at precision `p`, chosen once; `why` says which and why. A CPU with AVX-512 but without
- * the instruction the precision needs (AVX512_BF16, AVX512_VNNI) is refused rather than run slower.
+ * Choose once for this precision and explain any fallback. IRODORI_KERNELS=plain forces the reference,
+ * and IRODORI_KERNELS=avx2 restricts x86 to AVX2 without AVX-VNNI for comparison.
  */
 Kernels select_kernels(Precision p, const char ** why = nullptr);
 

@@ -44,9 +44,16 @@ On x86-64 Linux (glibc 2.34 or later), run:
 curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.sh | sh
 ```
 
-It is then run as `~/.local/bin/irodori-cpu`. Running the line again updates it to the latest release. It runs on a CPU without AVX-512 too, several times slower.
+It is then run as `~/.local/bin/irodori-cpu`. Running the line again updates it to the latest release. The program selects AVX-512 or AVX2 with FMA and F16C. CPUs without either set run the slower plain kernels.
 
 To build from source, run `cmake -B build && cmake --build build -j` with CMake and a C++17 compiler.
+
+On Windows x64, use the Visual Studio 2022 C++ Build Tools and CMake. Run these commands in PowerShell to build `build-win\Release\irodori-cpu.exe`. Rebuild to upgrade, as `update` is unavailable on Windows.
+
+```powershell
+cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64
+cmake --build build-win --config Release
+```
 
 ## Quick start
 
@@ -115,7 +122,7 @@ Muse's VM has 4 vCPUs, but only about 1.5 CPUs of them can be used. On a VM with
 
 ## Accuracy and speed
 
-`--precision` chooses the precision of the DiT's and the codec's matrix products. `f32`, the default, is the closest to the official implementation. `bf16` and `int8` are faster, and give another take of the same sentence.
+`--precision` chooses the precision of the DiT's and the codec's matrix products. `f32`, the default, is the closest to the official implementation. `bf16` and `int8` give another take of the same sentence. Speed depends on the CPU.
 
 Measured on a GCP c4d-highcpu-4 (AMD EPYC 9B45, 4 vCPU) with 20 sentences (about 150 s of speech), on 2026-12-11. The numbers are seconds of speech made a second (RTFx).
 
@@ -128,7 +135,7 @@ Measured on a GCP c4d-highcpu-4 (AMD EPYC 9B45, 4 vCPU) with 20 sentences (about
 | CER heard by qwen3-asr-1.7b, MF / v5-Small | 1.74% / 1.00% | 1.82% / 1.08% | 1.16% / 0.91% |
 | Peak memory, MF | 3.1 GiB | 3.0 GiB | 2.4 GiB |
 
-speech.cpp's worker on the same CPU made 0.374 with v5-Small-MF and 0.094 with v5-Small at 40 steps. `bf16` needs AVX512_BF16 and `int8` needs AVX512_VNNI. [docs/accuracy.md](docs/accuracy.md) has the checks (in Japanese).
+speech.cpp's worker on the same CPU made 0.374 with v5-Small-MF and 0.094 with v5-Small at 40 steps. `bf16` used AVX512_BF16 and `int8` used AVX512_VNNI. For AVX2, see [docs/options.md](docs/options.md) (in Japanese). [docs/accuracy.md](docs/accuracy.md) has the checks (in Japanese).
 
 ## Documentation
 

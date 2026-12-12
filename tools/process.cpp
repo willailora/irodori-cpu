@@ -1,5 +1,98 @@
 #include "process.h"
 
+#ifdef _WIN32
+#include <cstdlib>
+#include <filesystem>
+#include <windows.h>
+
+namespace irodori {
+namespace {
+
+struct Handle {
+    HANDLE value = nullptr;
+    Handle() = default;
+    Handle(const Handle &) = delete;
+    Handle & operator=(const Handle &) = delete;
+    ~Handle() { close(); }
+    void close() {
+        if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value);
+        value = nullptr;
+    }
+};
+
+std::wstring executable(const std::string & program) {
+    std::wstring name = std::filesystem::u8path(program).wstring();
+    if (name.find(L'.') == std::wstring::npos) name += L".exe";
+    const wchar_t * search = _wgetenv(L"PATH");
+    if (!search || !*search) return {};
+    wchar_t path[32768];
+    const DWORD n = SearchPathW(search, name.c_str(), nullptr, (DWORD) std::size(path), path, nullptr);
+    return n && n < std::size(path) ? path : L"";
+}
+
+// The CRT interprets backslashes specially before quotes, including the closing quote.
+std::wstring quote(const std::wstring & arg) {
+    std::wstring out = L"\"";
+    size_t slashes = 0;
+    for (wchar_t c : arg) {
+        if (c == L'\\') {
+            ++slashes;
+            continue;
+        }
+        out.append(c == L'"' ? 2 * slashes + 1 : slashes, L'\\');
+        slashes = 0;
+        out += c;
+    }
+    out.append(2 * slashes, L'\\');
+    return out + L'"';
+}
+
+}  // namespace
+
+bool on_path(const std::string & program) { return !executable(program).empty(); }
+
+Finished run(const std::vector<std::string> & args, bool capture, bool quiet) {
+    Finished f;
+    if (args.empty()) return f;
+    const std::wstring path = executable(args.front());
+    if (path.empty()) return f;
+    std::wstring cmd;
+    for (const auto & arg : args) {
+        if (!cmd.empty()) cmd += L' ';
+        cmd += quote(std::filesystem::u8path(arg).wstring());
+    }
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    Handle nul, read, write, err;
+    nul.value = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            &sa, OPEN_EXISTING, 0, nullptr);
+    if (nul.value == INVALID_HANDLE_VALUE) return f;
+    if (capture && (!CreatePipe(&read.value, &write.value, &sa, 0) || !SetHandleInformation(read.value, HANDLE_FLAG_INHERIT, 0))) return f;
+    HANDLE self = GetCurrentProcess();
+    DuplicateHandle(self, GetStdHandle(STD_ERROR_HANDLE), self, &err.value, 0, TRUE, DUPLICATE_SAME_ACCESS);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = nul.value;
+    si.hStdError = quiet || !err.value ? nul.value : err.value;
+    si.hStdOutput = capture ? write.value : err.value ? err.value : nul.value;
+    PROCESS_INFORMATION child{};
+    if (!CreateProcessW(path.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &child)) return f;
+    CloseHandle(child.hThread);
+    write.close();
+    if (capture) {
+        char buf[4096];
+        DWORD n;
+        while (ReadFile(read.value, buf, sizeof buf, &n, nullptr) && n) f.out.append(buf, n);
+    }
+    DWORD code;
+    if (WaitForSingleObject(child.hProcess, INFINITE) == WAIT_OBJECT_0 && GetExitCodeProcess(child.hProcess, &code)) f.code = (int) code;
+    CloseHandle(child.hProcess);
+    return f;
+}
+
+}  // namespace irodori
+
+#else
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
@@ -68,3 +161,4 @@ bool on_path(const std::string & program) {
 }
 
 }  // namespace irodori
+#endif

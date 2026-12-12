@@ -13,7 +13,9 @@
 #include "numeric.h"
 #include "parallel.h"
 
-#if defined(__clang__)
+#if defined(_MSC_VER)
+#define UNROLL
+#elif defined(__clang__)
 #define UNROLL _Pragma("unroll")
 #else
 #define UNROLL _Pragma("GCC unroll 16")
@@ -93,7 +95,7 @@ float quantize_32(const float * v, uint8_t * u) {
     const __m512 inverse = _mm512_set1_ps(most > 0 ? 127.0f / most : 0.0f);
     const __m512i qa = _mm512_cvt_roundps_epi32(_mm512_mul_ps(a, inverse), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
     const __m512i qb = _mm512_cvt_roundps_epi32(_mm512_mul_ps(b, inverse), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    const __m128i offset = _mm_set1_epi8((char) 0x80);
+    const __m128i offset = _mm_set1_epi8(-128);
     _mm_storeu_si128(reinterpret_cast<__m128i *>(u), _mm_xor_si128(_mm512_cvtepi32_epi8(qa), offset));
     _mm_storeu_si128(reinterpret_cast<__m128i *>(u + 16), _mm_xor_si128(_mm512_cvtepi32_epi8(qb), offset));
     return most / 127.0f;

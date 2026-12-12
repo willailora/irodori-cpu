@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -31,7 +32,7 @@ std::vector<float> Wav::mono() const {
 }
 
 Wav read_wav(const std::string & path) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
     if (!f) throw std::runtime_error("cannot open " + path);
     const std::string file((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     const auto * bytes = reinterpret_cast<const uint8_t *>(file.data());
@@ -86,7 +87,7 @@ Wav read_wav(const std::string & path) {
 }
 
 void write_wav(const std::string & path, const std::vector<float> & samples, int sample_rate) {
-    std::ofstream f(path, std::ios::binary);
+    std::ofstream f(std::filesystem::u8path(path), std::ios::binary);
     if (!f) throw std::runtime_error("cannot write " + path);
     const uint32_t bytes = (uint32_t) samples.size() * 2;
     auto put32 = [&](uint32_t v) { f.write(reinterpret_cast<const char *>(&v), 4); };

@@ -7,6 +7,10 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 find_package(Threads REQUIRED)
+if(MSVC)
+    add_compile_options(/utf-8 /permissive- /MP4)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+endif()
 configure_file(tools/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h)
 # A release runs on any Linux with the glibc it was built against or later, without the compiler's libraries.
 option(IRODORI_STATIC_RUNTIME "Link libstdc++ and libgcc statically" OFF)
@@ -35,24 +39,59 @@ add_library(irodori STATIC
     src/kernels/dispatch.cpp
     src/kernels/plain.cpp
 )
+if(WIN32)
+    target_sources(irodori PRIVATE src/parallel-win.cpp)
+endif()
 # Only the ISA's own files are built for it; the rest runs on any CPU of the architecture.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    target_sources(irodori PRIVATE src/kernels/avx512.cpp src/kernels/avx512-products.cpp)
-    set_source_files_properties(src/kernels/avx512.cpp src/kernels/avx512-products.cpp PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512bf16;-mavx512vnni;-mfma")
+    set(AVX2_SOURCES src/kernels/avx2/avx2.cpp src/kernels/avx2/pack.cpp src/kernels/avx2/products.cpp)
+    target_sources(irodori PRIVATE src/kernels/avx512.cpp src/kernels/avx512-products.cpp ${AVX2_SOURCES})
+    if(MSVC)
+        set_source_files_properties(${AVX2_SOURCES} PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+        set(HAVE_AVX_VNNI TRUE)
+    else()
+        set_source_files_properties(${AVX2_SOURCES} PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
+        include(CheckCXXSourceCompiles)
+        check_cxx_source_compiles("
+            #include <immintrin.h>
+            __attribute__((target(\"avxvnni\"))) __m256i dot(__m256i x) {
+                return _mm256_dpbusd_avx_epi32(x, x, x);
+            }
+            int main() { return 0; }" HAVE_AVX_VNNI)
+    endif()
+    if(HAVE_AVX_VNNI)
+        target_compile_definitions(irodori PRIVATE IRODORI_AVX_VNNI)
+    endif()
+    if(MSVC)
+        # MSVC compiles AVX-512 intrinsics without /arch. /arch:AVX512 would also compile the inline functions these
+        # files share with the rest (the standard library's among them) for AVX-512, and the linker may keep that copy
+        # for every caller, so that a CPU without AVX-512 would fault outside these kernels.
+    else()
+        set_source_files_properties(src/kernels/avx512.cpp src/kernels/avx512-products.cpp PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512bf16;-mavx512vnni;-mfma")
+    endif()
 endif()
 target_include_directories(irodori PUBLIC src)
-target_compile_options(irodori PRIVATE -Wall -Wextra)
+if(MSVC)
+    target_compile_options(irodori PRIVATE /W4)
+else()
+    target_compile_options(irodori PRIVATE -Wall -Wextra)
+endif()
 target_link_libraries(irodori PUBLIC Threads::Threads)
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     add_executable(peak bench/peak.cpp)
+    if(MSVC)
+        target_include_directories(peak PRIVATE src)
+        target_sources(peak PRIVATE bench/peak-avx2.cpp)
+        set_source_files_properties(bench/peak-avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+    endif()
     target_link_libraries(peak PRIVATE Threads::Threads)
 endif()
 
 add_executable(irodori-cpu tools/main.cpp tools/serve.cpp tools/models.cpp tools/process.cpp tools/sha256.cpp tools/voice.cpp tools/update.cpp)
 target_include_directories(irodori-cpu PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(irodori-cpu PRIVATE irodori)
-if(IRODORI_STATIC_RUNTIME)
+if(IRODORI_STATIC_RUNTIME AND NOT MSVC)
     target_link_options(irodori-cpu PRIVATE -static-libstdc++ -static-libgcc)
 endif()
 

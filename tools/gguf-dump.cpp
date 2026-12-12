@@ -6,6 +6,9 @@
 #include <string>
 
 #include "gguf.h"
+#ifdef _WIN32
+#include "windows-args.h"
+#endif
 
 using namespace irodori;
 
@@ -37,9 +40,7 @@ const char * type_name(DType t) {
     return "?";
 }
 
-}  // namespace
-
-int main(int argc, char ** argv) {
+int command_line(int argc, char ** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <file.gguf> [tensor name prefix]\n", argv[0]);
         return 2;
@@ -62,3 +63,11 @@ int main(int argc, char ** argv) {
         return 1;
     }
 }
+
+}  // namespace
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t ** argv) { return with_utf8_args(argc, argv, command_line); }
+#else
+int main(int argc, char ** argv) { return command_line(argc, argv); }
+#endif

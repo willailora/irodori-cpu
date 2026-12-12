@@ -44,9 +44,16 @@ x86-64 の Linux(glibc 2.34 以降)で次のコマンドを実行します。
 curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.sh | sh
 ```
 
-`~/.local/bin/irodori-cpu` から使えるようになります。もう一度実行すると最新の版に更新します。AVX-512 のない CPU でも動きますが、数倍遅くなります。
+`~/.local/bin/irodori-cpu` から使えるようになります。もう一度実行すると最新の版に更新します。CPU に合わせて AVX-512 か AVX2(FMA、F16C が必要)を使います。どちらも使えない場合は低速な汎用の実装で動きます。
 
 ソースからビルドするには、CMake と C++17 のコンパイラを用意して `cmake -B build && cmake --build build -j` を実行します。
+
+Windows x64 では、Visual Studio 2022 の C++ ビルドツールと CMake を使います。PowerShell で次の2行を実行すると、`build-win\Release\irodori-cpu.exe` ができます。Windows では `update` は使えないので、更新するときもビルドします。
+
+```powershell
+cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64
+cmake --build build-win --config Release
+```
 
 ## クイックスタート
 
@@ -115,7 +122,7 @@ Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD 
 
 ## 精度と速度
 
-`--precision` で、DiT と codec の行列積の精度を選べます。既定の `f32` がいちばん公式の実装に近い音声を出します。`bf16` と `int8` は速い代わりに、同じ文を別のテイクで読んだような音声になります。
+`--precision` で、DiT と codec の行列積の精度を選べます。既定の `f32` がいちばん公式の実装に近い音声を出します。`bf16` と `int8` では、同じ文を別のテイクで読んだような音声になります。速度は CPU によって変わります。
 
 GCP の c4d-highcpu-4(AMD EPYC 9B45、4 vCPU)で20文(約150秒分)を読ませて測りました(2026年12月11日)。数字は1秒あたりに作れる音声の秒数(RTFx)です。
 
@@ -128,7 +135,7 @@ GCP の c4d-highcpu-4(AMD EPYC 9B45、4 vCPU)で20文(約150秒分)を読ませ�
 | CER(qwen3-asr-1.7b で聞き取り)、MF / v5-Small | 1.74% / 1.00% | 1.82% / 1.08% | 1.16% / 0.91% |
 | ピークメモリ、MF | 3.1 GiB | 3.0 GiB | 2.4 GiB |
 
-同じ CPU で speech.cpp の worker を動かすと、v5-Small-MF は0.374、v5-Small の40ステップは0.094でした。`bf16` には AVX512_BF16 が、`int8` には AVX512_VNNI が必要です。照合の結果は [docs/accuracy.md](docs/accuracy.md) にあります。
+同じ CPU で speech.cpp の worker を動かすと、v5-Small-MF は0.374、v5-Small の40ステップは0.094でした。`bf16` と `int8` にはそれぞれ AVX512_BF16 と AVX512_VNNI を使いました。AVX2 での計算方法は [docs/options.md](docs/options.md) にあります。照合の結果は [docs/accuracy.md](docs/accuracy.md) にあります。
 
 ## ドキュメント
 

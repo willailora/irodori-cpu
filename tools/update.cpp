@@ -10,6 +10,11 @@
 #include "process.h"
 #include "version.h"
 
+#ifdef _WIN32
+int irodori::update(int, char **) {
+    throw std::runtime_error("update is not supported on Windows");
+}
+#else
 namespace fs = std::filesystem;
 
 namespace irodori {
@@ -93,3 +98,4 @@ int update(int argc, char ** argv) {
 }
 
 }  // namespace irodori
+#endif

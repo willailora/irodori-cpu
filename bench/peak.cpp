@@ -1,5 +1,6 @@
 // The host's peak on 1 to N threads: float32 FMA, the BF16 dot product (vdpbf16ps) and the VNNI one (vpdpbusd) on
-// 512-bit registers, and the bandwidth of reading memory far larger than the caches. One JSON line per thread count:
+// 512-bit registers, and the bandwidth of reading memory far larger than the caches. The MSVC build measures
+// 256-bit FMA and AVX-VNNI on AVX2 hosts. One JSON line per thread count:
 //
 //   peak [threads]
 //
@@ -16,6 +17,11 @@
 #include <cstdlib>
 #include <thread>
 #include <vector>
+
+#ifdef _MSC_VER
+#include "kernels/cpu.h"
+#include "peak-avx2.h"
+#endif
 
 namespace {
 
@@ -44,6 +50,9 @@ template <typename F> double on_threads(int n, F && f) {
     return now() - t0;
 }
 
+#ifdef _MSC_VER
+thread_local volatile float g_sink;
+#else
 volatile float g_sink;
 
 __attribute__((target("avx512f"))) void fma_chains() {
@@ -92,16 +101,28 @@ __attribute__((target("avx512f"))) float read_sum(const float * p, int64_t n) {
     return _mm512_reduce_add_ps(_mm512_add_ps(_mm512_add_ps(s0, s1), _mm512_add_ps(s2, s3)));
 }
 
+#endif
+
 }  // namespace
 
 int main(int argc, char ** argv) {
     const int most = argc > 1 ? std::atoi(argv[1]) : (int) std::thread::hardware_concurrency();
+#ifdef _MSC_VER
+    const auto cpu = irodori::cpu_features();
+    if (!cpu.avx2) {
+        std::fprintf(stderr, "the CPU lacks AVX2, FMA or F16C\n");
+        return 1;
+    }
+    const bool vnni = cpu.avx_vnni;
+    std::fprintf(stderr, "measuring AVX2 FMA%s with 256-bit registers\n", vnni ? " and AVX-VNNI" : "");
+#else
     __builtin_cpu_init();
     if (!__builtin_cpu_supports("avx512f")) {
         std::fprintf(stderr, "the CPU lacks AVX-512F\n");
         return 1;
     }
     const bool bf16 = __builtin_cpu_supports("avx512bf16"), vnni = __builtin_cpu_supports("avx512vnni");
+#endif
     // 1 GiB, read 4 times by each thread's share.
     const int64_t n = (int64_t) 1 << 28;
     std::vector<float> memory((size_t) n, 1.0f);
@@ -109,16 +130,27 @@ int main(int argc, char ** argv) {
     for (int t = 1; t < most; t *= 2) counts.push_back(t);
     counts.push_back(most);
     for (int threads : counts) {
+#ifdef _MSC_VER
+        const double ops = (double) threads * kIters * kChains * 8;
+        const double fma = 2 * ops / on_threads(threads, [](int) { g_sink = fma_avx2(kIters); }) / 1e9;
+        const double dp = 0;
+        const double vn = vnni ? 8 * ops / on_threads(threads, [](int) { g_sink = vnni_avx2(kIters); }) / 1e9 : 0;
+#else
         const double ops = (double) threads * kIters * kChains * 16;
         const double fma = 2 * ops / on_threads(threads, [](int) { fma_chains(); }) / 1e9;
         const double dp = bf16 ? 4 * ops / on_threads(threads, [](int) { bf16_chains(); }) / 1e9 : 0;
         const double vn = vnni ? 8 * ops / on_threads(threads, [](int) { vnni_chains(); }) / 1e9 : 0;
+#endif
         const int64_t share = n / threads;
         const double read = on_threads(threads, [&](int i) {
             float s = 0;
             for (int pass = 0; pass < 4; pass++) {
                 // Else the compiler reads once for the four passes, which give the same sum.
+#ifdef _MSC_VER
+                _ReadWriteBarrier();
+#else
                 asm volatile("" ::: "memory");
+#endif
                 s += read_sum(memory.data() + i * share, share);
             }
             g_sink = s;

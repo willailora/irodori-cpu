@@ -2,7 +2,14 @@
 
 #include <cstdio>
 #include <exception>
+#include <stdexcept>
 #include <string>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include "windows-args.h"
+#endif
 
 #include "models.h"
 #include "serve.h"
@@ -19,14 +26,20 @@ const char * kUsage =
     "  pull NAME[:TYPE]...              fetches models and prints their paths\n"
     "  voice [--lufs X | --keep-loudness] [--model MODEL] REF.wav... OUT.voice.gguf\n"
     "                                   makes a voice file from recordings\n"
+#ifndef _WIN32
     "  update [--check]                 installs the latest release\n"
+#endif
     "  --version\n"
     "MODEL is a .gguf file or one of irodori-tts-v5-mf and irodori-tts-v5, with :q8_0 (the default) or :f16.\n";
 
-}  // namespace
-
-int main(int argc, char ** argv) {
+int command_line(int argc, char ** argv) {
     const std::string command = argc > 1 ? argv[1] : "";
+#ifdef _WIN32
+    if (command == "worker") {
+        _setmode(_fileno(stdin), _O_BINARY);
+        _setmode(_fileno(stdout), _O_BINARY);
+    }
+#endif
     if (command == "worker" || command == "say") return irodori::serve(argc, argv);
     try {
         if (command == "--version" || command == "version") {
@@ -35,7 +48,7 @@ int main(int argc, char ** argv) {
         }
         if (command == "pull") {
             if (argc < 3) throw std::runtime_error("usage: irodori-cpu pull NAME[:TYPE]...");
-            for (int i = 2; i < argc; i++) std::printf("%s\n", irodori::pull(argv[i]).c_str());
+            for (int i = 2; i < argc; i++) std::printf("%s\n", irodori::pull(argv[i]).u8string().c_str());
             return 0;
         }
         if (command == "voice") return irodori::voice(argc, argv);
@@ -47,3 +60,11 @@ int main(int argc, char ** argv) {
         return 1;
     }
 }
+
+}  // namespace
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t ** argv) { return with_utf8_args(argc, argv, command_line); }
+#else
+int main(int argc, char ** argv) { return command_line(argc, argv); }
+#endif
