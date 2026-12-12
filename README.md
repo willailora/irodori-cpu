@@ -1,3 +1,4 @@
+<!-- Modified in 2026 by willailora: added the section about the Windows fork. -->
 <p align="center"><img src="docs/images/banner.png" alt="irodori-cpu" width="768"></p>
 
 <p align="center">
@@ -17,6 +18,43 @@
 <p align="center">
   日本語 · <a href="README.en.md">English</a>
 </p>
+
+## このフォークについて(Windows 版)
+
+これは [nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu) を Windows で動かすためのフォークです。公式のものではなく、元のリポジトリとは関係ありません。Windows 版についての問い合わせは、元のリポジトリではなく、このリポジトリへお願いします。
+
+- **Windows(MSVC)でそのまま動きます。** WSL は要りません。
+- **AVX-512 のない CPU のために、AVX2 の計算を足しました。** AVX2・FMA・F16C を使い、`int8` では AVX-VNNI があれば使います。i9-14900K では、元の版が AVX-512 のない CPU で使う汎用の計算より、約39倍速くなりました。
+- **音への戻し(codec)と DiT の、メモリの使い方を直しました**(Windows の道だけ)。出力の音は直す前とバイト単位で同じです。
+- **窓のないプロセスから動かしても遅くなりません。** Windows 11 は窓のないプロセスを効率モード(EcoQoS)にするので、`worker`・`say`・`voice` はそれを外します。
+- **確かめたのは i9-14900K(Windows 11)の1台だけです。** ほかの AVX2 の CPU でも動くはずですが、確かめていません。Linux のビルドと、AVX-512 のある CPU での動きも、このフォークでは確かめていません。
+
+### 使い方
+
+[Releases](../../releases) の `irodori-cpu-windows-x64-*.zip` を展開して、`irodori-cpu.exe` を使います。Visual C++ の再頒布パッケージは要りません。使い方は下の[クイックスタート](#クイックスタート)と同じです(Windows では `update` は使えません)。モデルは `%LOCALAPPDATA%\speech.cpp\models` に取得します(Windows 10 以降に入っている curl を使います)。
+
+自分でビルドするときは、Visual Studio 2022 の C++ ビルドツールと CMake で次の2行を実行します。
+
+```powershell
+cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+cmake --build build-win --config Release
+```
+
+### i9-14900K での速さ
+
+v5-Small-MF・参照音声なし(`--voice none`)・スレッドは既定(32)で、1回の `say` で作るのにかかった時間です(2026年12月12日)。
+
+| 手数・精度 | 短い文(音声3.7秒) | 長い文(音声21.2秒) |
+|---|---|---|
+| 8手・`f32` | 1.79秒 | 6.68秒 |
+| 8手・`int8` | 1.27秒 | 4.40秒 |
+| 4手・`f32` | 1.25秒 | 4.76秒 |
+| 4手・`int8` | 0.84秒 | 3.03秒 |
+
+20秒ほどの長い文では、4手だと後半に音の乱れが出たので、`--steps 8` をおすすめします。`int8` は `f32` と同じ文を別のテイクで読んだような音声になります。
+
+---
+
 
 <p align="center">
   <a href="https://github.com/nyosegawa/irodori-cpu/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/nyosegawa/irodori-cpu/build.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>

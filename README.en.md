@@ -1,3 +1,4 @@
+<!-- Modified in 2026 by willailora: added the section about the Windows fork. -->
 <p align="center"><img src="docs/images/banner.png" alt="irodori-cpu" width="768"></p>
 
 <p align="center">
@@ -17,6 +18,43 @@
 <p align="center">
   <a href="README.md">日本語</a> · English
 </p>
+
+## About this fork (Windows)
+
+This is a fork of [nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu) that runs on Windows. It is not official and not affiliated with the original repository. Please send questions about the Windows build to this repository, not to the original one.
+
+- **Runs natively on Windows (MSVC).** No WSL needed.
+- **Adds AVX2 kernels for CPUs without AVX-512.** They use AVX2, FMA and F16C, and AVX-VNNI for `int8` where the CPU has it. On an i9-14900K they are about 39 times faster than the plain kernels the original uses on CPUs without AVX-512.
+- **Reworks how the codec and the DiT use memory** (on the Windows path only). The output is byte for byte the same as before.
+- **Stays fast when a windowless process runs it.** Windows 11 puts windowless processes into efficiency mode (EcoQoS); `worker`, `say` and `voice` opt out of it.
+- **Tested on a single machine: an i9-14900K on Windows 11.** Other AVX2 CPUs should work but have not been tested. This fork has not tested the Linux build or CPUs with AVX-512 either.
+
+### Usage
+
+Unzip `irodori-cpu-windows-x64-*.zip` from [Releases](../../releases) and run `irodori-cpu.exe`. The Visual C++ Redistributable is not needed. Use it as in [Quick start](#quick-start) below (`update` is not available on Windows). Models are fetched into `%LOCALAPPDATA%\speech.cpp\models` with the curl that ships with Windows 10 and later.
+
+To build it yourself, run these two lines with the Visual Studio 2022 C++ build tools and CMake:
+
+```powershell
+cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+cmake --build build-win --config Release
+```
+
+### Speed on an i9-14900K
+
+Time for one `say` with v5-Small-MF, no reference voice (`--voice none`) and the default thread count (32), measured on 2026-12-12.
+
+| Steps, precision | Short text (3.7 s of speech) | Long text (21.2 s of speech) |
+|---|---|---|
+| 8 steps, `f32` | 1.79 s | 6.68 s |
+| 8 steps, `int8` | 1.27 s | 4.40 s |
+| 4 steps, `f32` | 1.25 s | 4.76 s |
+| 4 steps, `int8` | 0.84 s | 3.03 s |
+
+With 4 steps, a long text of about 20 seconds became noisy in its second half, so `--steps 8` is recommended. `int8` sounds like another take of the same text read in `f32`.
+
+---
+
 
 <p align="center">
   <a href="https://github.com/nyosegawa/irodori-cpu/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/nyosegawa/irodori-cpu/build.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
