@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md.
 // The AVX-512 matrix products: packing a weight once, and the tiles of F32, F16, BF16 (vdpbf16ps) and int8 (vpdpbusd)
 // products that convolutions and linear layers run on. A precision's instructions run only once the CPU is known to
 // have them.

@@ -1,3 +1,4 @@
+<!-- Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md. -->
 # AGENTS.md
 
 irodori-cpu runs Irodori-TTS v5-Small-MF (Aratako/Irodori-TTS-v5-Small-MF) at 4 steps and Irodori-TTS v5-Small

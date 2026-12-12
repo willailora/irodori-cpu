@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md.
 // irodori-cpu: Irodori-TTS v5-Small and v5-Small-MF on the CPU.
 
 #include <cstdio>

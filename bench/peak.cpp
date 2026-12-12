@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md.
 // The host's peak on 1 to N threads: float32 FMA, the BF16 dot product (vdpbf16ps) and the VNNI one (vpdpbusd) on
 // 512-bit registers, and the bandwidth of reading memory far larger than the caches. The MSVC build measures
 // 256-bit FMA and AVX-VNNI on AVX2 hosts. One JSON line per thread count:

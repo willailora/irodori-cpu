@@ -1,3 +1,4 @@
+# Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md.
 cmake_minimum_required(VERSION 3.20)
 project(irodori-cpu VERSION 0.1.1 LANGUAGES CXX)
 

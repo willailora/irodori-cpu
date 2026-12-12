@@ -1,3 +1,4 @@
+# Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md.
 """Each stage's speed as a share of the host's peak: the summary line of worker-bench.py (its stages' seconds and
 multiply-adds) against peak's line for the same thread count.
 

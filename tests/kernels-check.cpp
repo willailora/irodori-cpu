@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md.
 // Checks the fastest kernels this CPU runs against the plain ones, at every precision and from every weight type:
 // random weights and inputs through a linear layer, a dilated convolution and a transposed one. int8 must agree to the
 // bit, since both add the same integer sums in the same order; float32, half and BF16 only to their summation order's

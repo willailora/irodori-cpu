@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md.
 // Lists a GGUF file's keys and tensors.
 //
 // usage: gguf-dump <file.gguf> [tensor name prefix]
