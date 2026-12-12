@@ -362,6 +362,45 @@ produced 216,960 PCM16 samples, 87.32 dB apart with a peak difference of 3 units
 passed all 60 comparisons with and without AVX-VNNI. All 16 int8 cases matched exactly. This compares
 with plain on the same machine. The official stage dumps and an AVX-512 machine were unavailable here.
 
+### Windows x64, Small-MF at 8 steps (2026-12-12)
+
+On the same Core i9-14900K and boot as above, 32 threads without affinity, MSVC 19.44 x64 Release,
+Q8_0 and a voice file, seed 1. Each worker read 116 Japanese characters (20.68 s of audio), then 25
+(3.84 s), so the second request reused the time modulations. Alternating 017eb9e and the Windows
+changes three times per precision, medians in seconds from the request through the end line including
+base64 decoding, excluding load and WAV writes. The columns have independent medians. RSS is the
+largest peak working set across the three workers in GiB. The last two columns give useful sampling
+and codec operations as percentages of this run's 32-thread peak (1,112 GFLOPS FMA, 3,651 GOPS
+AVX-VNNI, reads 24.9 GB/s). Recomputing the overlap of codec tiles adds no useful operations.
+
+| Characters | Precision | Build | Sampling | Codec | Total | RTFx | RSS | Sampling | Codec |
+|---|---|---|---|---|---|---|---|---|---|
+| 116 | f32 | 017eb9e | 5.642 | 5.891 | 11.809 | 1.751 | 3.99 | 38.7% | 34.6% |
+| 116 | f32 | tiled | 4.007 | 2.505 | 6.738 | 3.069 | 3.08 | 54.5% | 81.4% |
+| 116 | int8 | 017eb9e | 4.641 | 6.222 | 11.263 | 1.836 | 3.67 | 14.3% | 10.0% |
+| 116 | int8 | tiled | 2.890 | 1.516 | 4.684 | 4.415 | 2.66 | 23.0% | 41.0% |
+| 25 | f32 | 017eb9e | 1.413 | 1.132 | 2.693 | 1.426 | 3.99 | 27.3% | 33.5% |
+| 25 | f32 | tiled | 1.251 | 0.567 | 1.979 | 1.941 | 3.08 | 30.9% | 66.8% |
+| 25 | int8 | 017eb9e | 1.046 | 1.200 | 2.422 | 1.585 | 3.67 | 11.2% | 9.6% |
+| 25 | int8 | tiled | 0.932 | 0.432 | 1.503 | 2.555 | 2.66 | 12.6% | 26.7% |
+
+In a separate instrumented run of 017eb9e on the long request, the last two decoder blocks took
+80% of codec time at f32 and 82% at int8. Each held 95.3 million floats. Output allocation and
+zeroing took 2.00 s at f32 and 2.01 s at int8, copies and residual adds 1.37 and 1.21 s. The two
+kinds of convolution together fell from 1.97 to 1.10 s at int8, offset by 0.93 s preparing inputs.
+The AVX2 snake already used vector polynomials (0.46 and 0.45 s). Sampling spent 1.07 and 1.06 s
+allocating projection outputs. Replaying empty pool submissions for sampling and codec took 71 and
+116 ms. Tiles now keep the residual units on the same worker, the DiT reuses projection storage and
+AVX2 shares packed keys and values between query ranges. The int8 input buffers reuse storage only,
+with fresh quantization for each product.
+
+PCM16 matched 017eb9e byte for byte in all four cases. The 21-character, 4-step f32 comparison with
+plain above still gave 87.32 dB. At 8 steps on the 25-character sentence it was 52.99 dB both before
+and after, with the largest difference at 0.482 s. Both int8 transcripts were unchanged with
+faster-whisper small on the CPU. On generated latents of 1, 2, 4, 13 and 26 frames, all decoder
+stage and output hashes matched 017eb9e at f32, bf16 and int8, including the final tile with and
+without a stage callback. Both kernel selections passed all 60 comparisons.
+
 ### Open questions
 
 - f32 became 1.5% slower than cf00caf during the cleanup before the precisions (above); the cause is not found.

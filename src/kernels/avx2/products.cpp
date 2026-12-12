@@ -96,7 +96,16 @@ template <Format F, bool Vnni = false> void tile(const Product & p, int64_t row,
 template <bool Vnni>
 void run(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, int64_t stride, float * y) {
     if (!t || !w.out) return;
+#ifdef _WIN32
+    // Products on a thread never overlap. Keep small quantization buffers across DiT layers and codec tiles.
+    thread_local Input scratch;
+    Input local;
+    constexpr int64_t max_blocks = (2 << 20) / kBlock;
+    Input & input = w.format == Format::Int8 && t * tiles(w.in, kBlock) <= max_blocks ? scratch : local;
+    input.prepare(x, t, w, Vnni);
+#else
     const Input input(x, t, w, Vnni);
+#endif
     const int64_t phases = stride ? stride : 1;
     const int64_t cols = w.format == Format::Int8 ? kIntCols : kCols;
     const int64_t panels = tiles(w.out, cols);

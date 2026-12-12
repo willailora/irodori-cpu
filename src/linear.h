@@ -20,6 +20,9 @@ public:
 
     /** y[rows, out] = x[rows, in] W^T + bias, for the layer added by its weight's name. */
     std::vector<float> apply(const std::string & weight, const std::vector<float> & x, int64_t rows) const;
+#ifdef _WIN32
+    std::vector<float> & apply_into(const std::string & weight, const std::vector<float> & x, int64_t rows, std::vector<float> & y) const;
+#endif
 
     int64_t out(const std::string & weight) const { return get(weight).out; }
 

@@ -92,6 +92,37 @@ void attention(const float * q, int64_t n_q, const float * k, const float * v, i
         std::fill_n(y, n_q * width, 0.0f);
         return;
     }
+#ifdef _WIN32
+    // Twenty DiT heads leave workers idle on a 32-thread CPU. Share the packed keys and values between
+    // query ranges and keep each group of eight keys contiguous in the inner product's read order.
+    const int64_t panel = dim * padded;
+    thread_local std::vector<float> scratch;
+    std::vector<float> local;
+    const size_t count = 2 * heads * panel;
+    constexpr size_t max_floats = (16 << 20) / sizeof(float);
+    auto & space = count <= max_floats ? scratch : local;
+    if (space.size() < count) space.resize(count);
+    float * data = space.data();
+    parallel_for(heads, [&](int64_t h) {
+        float * kt = data + h * 2 * panel, * values = kt + panel;
+        for (int64_t j = 0; j < padded; j += 8) {
+            for (int64_t l = 0; l < 8; l++) {
+                const float * row = j + l < n_kv ? k + (j + l) * width + h * dim : nullptr;
+                for (int64_t d = 0; d < dim; d++) kt[j * dim + d * 8 + l] = row ? row[d] : 0.0f;
+            }
+        }
+        for (int64_t j = 0; j < n_kv; j++) std::copy_n(v + j * width + h * dim, dim, values + j * dim);
+    });
+    constexpr int64_t span = 16;
+    static_assert(span % batch == 0);
+    const int64_t chunks = avx2::tiles(n_q, span);
+    parallel_for(heads * chunks, [&](int64_t job) {
+        const int64_t h = job % heads, start = job / heads * span;
+        const float * kt = data + h * 2 * panel, * values = kt + panel;
+        thread_local std::vector<float> scores;
+        if ((int64_t) scores.size() < batch * padded) scores.resize(batch * padded);
+        for (int64_t r = start; r < std::min(n_q, start + span); r += batch) {
+#else
     parallel_for(heads, [&](int64_t h) {
         std::vector<float> kt(dim * padded), values(n_kv * dim), scores(batch * padded);
         for (int64_t j = 0; j < n_kv; j++) {
@@ -99,13 +130,18 @@ void attention(const float * q, int64_t n_q, const float * k, const float * v, i
             std::copy_n(v + j * width + h * dim, dim, values.data() + j * dim);
         }
         for (int64_t r = 0; r < n_q; r += batch) {
+#endif
             const int64_t nr = std::min(batch, n_q - r);
             const float * qr[batch];
             for (int u = 0; u < batch; u++) qr[u] = q + (r + u % nr) * width + h * dim;
             for (int64_t j = 0; j < padded; j += 8) {
                 __m256 sums[batch]{};
                 for (int64_t d = 0; d < dim; d++) {
+#ifdef _WIN32
+                    const __m256 key = _mm256_loadu_ps(&kt[j * dim + d * 8]);
+#else
                     const __m256 key = _mm256_loadu_ps(&kt[d * padded + j]);
+#endif
                     for (int u = 0; u < batch; u++) sums[u] = _mm256_fmadd_ps(_mm256_set1_ps(qr[u][d]), key, sums[u]);
                 }
                 for (int u = 0; u < nr; u++) _mm256_storeu_ps(&scores[u * padded + j], _mm256_mul_ps(sums[u], _mm256_set1_ps(scale)));
@@ -119,11 +155,22 @@ void attention(const float * q, int64_t n_q, const float * k, const float * v, i
                 const __m256 inv = _mm256_set1_ps((float) (1.0 / sum));
                 float * out = y + (r + u) * width + h * dim;
                 int64_t d = 0;
+#ifdef _WIN32
+                for (; d + 64 <= dim; d += 64) {
+                    __m256 acc[8]{};
+                    for (int64_t j = 0; j < n_kv; j++) {
+                        const __m256 p = _mm256_set1_ps(s[j]);
+                        const float * row = values + j * dim + d;
+                        for (int i = 0; i < 8; i++) acc[i] = _mm256_fmadd_ps(p, _mm256_loadu_ps(row + 8 * i), acc[i]);
+                    }
+                    for (int i = 0; i < 8; i++) _mm256_storeu_ps(out + d + 8 * i, _mm256_mul_ps(acc[i], inv));
+                }
+#endif
                 for (; d + 32 <= dim; d += 32) {
                     __m256 acc[4]{};
                     for (int64_t j = 0; j < n_kv; j++) {
                         const __m256 p = _mm256_set1_ps(s[j]);
-                        const float * row = values.data() + j * dim + d;
+                        const float * row = &values[j * dim + d];
                         for (int i = 0; i < 4; i++) acc[i] = _mm256_fmadd_ps(p, _mm256_loadu_ps(row + 8 * i), acc[i]);
                     }
                     for (int i = 0; i < 4; i++) _mm256_storeu_ps(out + d + 8 * i, _mm256_mul_ps(acc[i], inv));

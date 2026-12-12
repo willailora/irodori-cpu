@@ -42,6 +42,10 @@ private:
     void add_conv(const std::string & name);
     const Conv & conv(const std::string & name) const;
     Snake snake(const std::string & name) const;
+#ifdef _WIN32
+    std::vector<float> decode_tiles(const std::vector<float> & x, int64_t t, const std::string & blk,
+                                    const Conv & up, int64_t rate, bool samples) const;
+#endif
 
     const Gguf & m_;
     const Kernels & k_;

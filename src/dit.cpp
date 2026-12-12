@@ -223,13 +223,23 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
     std::vector<float> x0 = linears_.apply("dit.in_proj.weight", x_in, s), x((size_t) (rows_all * dim_));
     for (int64_t b = 0; b < nb; b++) std::copy(x0.begin(), x0.end(), x.begin() + b * s * dim_);
     std::vector<float> keys, values, y((size_t) (rows_all * dim_));
+#ifdef _WIN32
+    // Each projection overwrites every row. Reuse the same storage across all blocks in this step.
+    std::vector<float> q, k, v, a, u;
+#endif
     for (int64_t i = 0; i < layers_; i++) {
         const std::string b = "dit.blk." + std::to_string(i) + ".";
         const Modulation & m = mods[(size_t) i];
         const Prepared::Block & pb = p.blocks[(size_t) i];
         std::vector<float> h = modulate(x, m.attn_shift, m.attn_scale);
+#ifdef _WIN32
+        linears_.apply_into(b + "attn_q", h, rows_all, q);
+        linears_.apply_into(b + "attn_k", h, rows_all, k);
+        linears_.apply_into(b + "attn_v", h, rows_all, v);
+#else
         std::vector<float> q = linears_.apply(b + "attn_q", h, rows_all), k = linears_.apply(b + "attn_k", h, rows_all);
         const std::vector<float> v = linears_.apply(b + "attn_v", h, rows_all);
+#endif
         const float * q_norm = m_.tensor(b + "q_norm").f32(), * k_norm = m_.tensor(b + "k_norm").f32();
         rows([&](int64_t r) {
             heads_of(&q[(size_t) (r * dim_)], r % s, q_norm);
@@ -254,6 +264,18 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
             k_.attention(&q[(size_t) (br * s * dim_)], s, keys.data(), values.data(), (int64_t) keys.size() / dim_, heads_, head_dim,
                          attention_scale, &y[(size_t) (br * s * dim_)]);
         }
+#ifdef _WIN32
+        // The queries are no longer needed. The gate and both output projections have the same width.
+        const auto & g = linears_.apply_into(b + "attn_gate", h, rows_all, q);
+        k_.sigmoid_gate(y.data(), g.data(), (int64_t) y.size());
+        add_gated(x, linears_.apply_into(b + "attn_o", y, rows_all, q), m.attn_gate);
+
+        h = modulate(x, m.ffn_shift, m.ffn_scale);
+        linears_.apply_into(b + "ffn_gate", h, rows_all, a);
+        linears_.apply_into(b + "ffn_up", h, rows_all, u);
+        k_.swiglu(a.data(), u.data(), (int64_t) a.size());
+        add_gated(x, linears_.apply_into(b + "ffn_down", a, rows_all, q), m.ffn_gate);
+#else
         const std::vector<float> g = linears_.apply(b + "attn_gate", h, rows_all);
         k_.sigmoid_gate(y.data(), g.data(), (int64_t) y.size());
         add_gated(x, linears_.apply(b + "attn_o", y, rows_all), m.attn_gate);
@@ -263,6 +285,7 @@ std::vector<float> Dit::velocity(const std::vector<float> & x_in, int64_t s, flo
         const std::vector<float> u = linears_.apply(b + "ffn_up", h, rows_all);
         k_.swiglu(a.data(), u.data(), (int64_t) a.size());
         add_gated(x, linears_.apply(b + "ffn_down", a, rows_all), m.ffn_gate);
+#endif
         if (block) block((int) i, x);
     }
     const float * out_norm = m_.tensor("dit.out_norm").f32();

@@ -41,7 +41,12 @@ struct Input {
     std::vector<float> rounded, scales;
     std::vector<int8_t> bytes;
 
+#ifdef _WIN32
+    void prepare(const float * src, int64_t t, const Packed & w, bool vnni) {
+        x = src;
+#else
     Input(const float * src, int64_t t, const Packed & w, bool vnni) : x(src) {
+#endif
         if (w.format == Format::BF16) {
             rounded.resize(t * w.in);
             constexpr int64_t chunk = 8192;
@@ -54,8 +59,15 @@ struct Input {
             x = rounded.data();
         } else if (w.format == Format::Int8) {
             const int64_t nb = tiles(w.in, kBlock);
+#ifdef _WIN32
+            if ((int64_t) scales.size() < t * nb) {
+                bytes.resize(t * nb * kBlock);
+                scales.resize(t * nb);
+            }
+#else
             bytes.resize(t * nb * kBlock);
             scales.resize(t * nb);
+#endif
             constexpr int64_t chunk = 256;
             parallel_for(tiles(t * nb, chunk), [&](int64_t c) {
                 for (int64_t i = c * chunk; i < std::min(t * nb, (c + 1) * chunk); i++) {
