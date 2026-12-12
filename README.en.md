@@ -53,6 +53,18 @@ Time for one `say` with v5-Small-MF, no reference voice (`--voice none`) and the
 
 With 4 steps, a long text of about 20 seconds became noisy in its second half, so `--steps 8` is recommended. `int8` sounds like another take of the same text read in `f32`.
 
+Before and after the changes (i9-14900K, v5-Small-MF):
+
+| | Before | After |
+|---|---|---|
+| Kernels on a CPU without AVX-512 (4.5 s of speech, 4 steps, `f32`, 8 threads) | 143 s (the original's plain kernels) | 3.6 s (AVX2) |
+| A long text of about 21 s, 8 steps, `f32` | 11.8 s | 6.7 s |
+| The same text, 8 steps, `int8` | 11.3 s | 4.7 s |
+| Peak memory (`f32`) | 4.0 GiB | 3.1 GiB |
+| Run from a windowless process | 1.5 to 2 times slower | The same as with a window |
+
+From the second row on, "before" is the build that already had the AVX2 kernels. The long-text rows come from reworking how the codec and the DiT use memory.
+
 ---
 
 
