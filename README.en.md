@@ -42,16 +42,16 @@ cmake --build build-win --config Release
 
 ### Speed on an i9-14900K
 
-We measured the Windows builds on a Core i9-14900K with v5-Small-MF Q8_0, a voice file, seed 1 and 32 threads on 2026-12-15. Each worker read the short and long texts twice. We timed the second reading of each text and alternated the two builds for three rounds. Times are medians and exclude loading the model and saving the WAV.
+We compared the previous release `v0.1.1-win.1` (d1805b9) with `v0.1.7-win.1`, which merges upstream 0.1.7, on a Core i9-14900K with v5-Small-MF Q8_0, a voice file, seed 1 and 32 threads on 2026-12-15. Each worker read the short and long texts twice. We timed the second reading of each text and alternated the two builds for three rounds. Times are medians and exclude loading the model and saving the WAV.
 
-| Text | Steps | Precision | Previous Windows build | Windows 0.1.7 | RTFx in 0.1.7 |
-|---|---:|---|---:|---:|---:|
-| Long (20.68 s) | 8 | `int8` | 5.045 s | 2.755 s | 7.505 |
-| Short (3.84 s) | 8 | `int8` | 1.464 s | 0.768 s | 4.999 |
-| Long (20.68 s) | 8 | `f32` | 6.667 s | 5.403 s | 3.828 |
-| Short (3.84 s) | 8 | `f32` | 1.926 s | 1.282 s | 2.996 |
-| Long (20.68 s) | 4 | `int8` | 3.317 s | 1.938 s | 10.672 |
-| Short (3.84 s) | 4 | `int8` | 0.975 s | 0.514 s | 7.468 |
+| Text | Steps | Precision | 0.1.1-win.1 | 0.1.7-win.1 | Speed-up | RTFx in 0.1.7-win.1 |
+|---|---:|---|---:|---:|---:|---:|
+| Long (20.68 s) | 8 | `int8` | 5.045 s | 2.755 s | 1.83x | 7.505 |
+| Short (3.84 s) | 8 | `int8` | 1.464 s | 0.768 s | 1.91x | 4.999 |
+| Long (20.68 s) | 8 | `f32` | 6.667 s | 5.403 s | 1.23x | 3.828 |
+| Short (3.84 s) | 8 | `f32` | 1.926 s | 1.282 s | 1.50x | 2.996 |
+| Long (20.68 s) | 4 | `int8` | 3.317 s | 1.938 s | 1.71x | 10.672 |
+| Short (3.84 s) | 4 | `int8` | 0.975 s | 0.514 s | 1.90x | 7.468 |
 
 The peak working set for the long text at 8 steps fell from 2.67 to 1.42 GiB at `int8` and from 3.08 to 1.95 GiB at `f32`. RTFx is seconds of speech per second of processing. [AGENTS.md](AGENTS.md) records the builds and measurements.
 
@@ -61,7 +61,7 @@ For longer texts we recommend `--steps 8`. In an earlier listening test, noise a
 
 The before and after measurements are from 2026-12-12. The last column uses the 2026-12-15 measurements above. Use the table above for a comparison under identical conditions.
 
-| Test | Before the change | After the change | With 0.1.7 |
+| Test | Before the change | After the change (0.1.1-win.1) | 0.1.7-win.1 |
 |---|---|---|---|
 | 4.52 s of audio, 4 steps, `f32`, 8 threads | 143 s (plain) | 3.6 s (AVX2) | Not measured |
 | Long text, 8 steps, `f32` | 11.8 s | 6.7 s | 5.403 s |
