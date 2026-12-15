@@ -14,8 +14,10 @@ bench_path, peak_path, threads = sys.argv[1], sys.argv[2], int(sys.argv[3])
 precision = sys.argv[4] if len(sys.argv) > 4 else "f32"
 summary = [json.loads(line) for line in open(bench_path) if line.strip()][-1]
 peak = next(p for p in map(json.loads, open(peak_path)) if p["threads"] == threads)
-top = {"f32": peak["fma_f32_gflops"], "bf16": peak["dpbf16_gflops"] or peak["fma_f32_gflops"], "int8": peak["vnni_gops"]}[precision]
-if not top:
+top = {"f32": peak["fma_f32_gflops"], "bf16": peak["dpbf16_gflops"], "int8": peak["vnni_gops"]}[precision]
+if sys.platform == "win32" and precision == "bf16" and not top:
+    top = peak["fma_f32_gflops"]
+if sys.platform == "win32" and not top:
     sys.exit(f"no measured peak for {precision} on this CPU")
 print(f"peak on {threads} threads: {top:.0f} G operations a second ({precision}), memory {peak['read_gbps']:.0f} GB/s")
 total = sum(seconds for seconds, _ in summary["stages"].values())

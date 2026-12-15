@@ -1,6 +1,6 @@
 # Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md.
 cmake_minimum_required(VERSION 3.20)
-project(irodori-cpu VERSION 0.1.1 LANGUAGES CXX)
+project(irodori-cpu VERSION 0.1.7 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,6 +13,12 @@ if(MSVC)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
 endif()
 configure_file(tools/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h)
+# What `update` trusts and where it looks, compiled in; a rehearsal of the release steps builds with others.
+set(IRODORI_RELEASE_KEYS ${CMAKE_SOURCE_DIR}/tools/release-keys.pub CACHE FILEPATH "Public keys releases are signed with")
+set(IRODORI_RELEASE_REPOSITORY nyosegawa/irodori-cpu CACHE STRING "GitHub repository releases come from")
+file(READ ${IRODORI_RELEASE_KEYS} IRODORI_RELEASE_KEYS_TEXT)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${IRODORI_RELEASE_KEYS})
+configure_file(tools/release-keys.h.in ${CMAKE_BINARY_DIR}/generated/release-keys.h @ONLY)
 # A release runs on any Linux with the glibc it was built against or later, without the compiler's libraries.
 option(IRODORI_STATIC_RUNTIME "Link libstdc++ and libgcc statically" OFF)
 
@@ -41,34 +47,32 @@ add_library(irodori STATIC
     src/kernels/plain.cpp
 )
 if(WIN32)
+    option(IRODORI_WINDOWS_POOL "Use the Windows system thread pool instead of persistent worker threads" OFF)
+endif()
+if(WIN32 AND IRODORI_WINDOWS_POOL)
     target_sources(irodori PRIVATE src/parallel-win.cpp)
+else()
+    target_sources(irodori PRIVATE src/parallel.cpp)
 endif()
 # Only the ISA's own files are built for it; the rest runs on any CPU of the architecture.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    set(AVX2_SOURCES src/kernels/avx2/avx2.cpp src/kernels/avx2/pack.cpp src/kernels/avx2/products.cpp)
-    target_sources(irodori PRIVATE src/kernels/avx512.cpp src/kernels/avx512-products.cpp ${AVX2_SOURCES})
-    if(MSVC)
-        set_source_files_properties(${AVX2_SOURCES} PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
-        set(HAVE_AVX_VNNI TRUE)
-    else()
-        set_source_files_properties(${AVX2_SOURCES} PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
-        include(CheckCXXSourceCompiles)
-        check_cxx_source_compiles("
-            #include <immintrin.h>
-            __attribute__((target(\"avxvnni\"))) __m256i dot(__m256i x) {
-                return _mm256_dpbusd_avx_epi32(x, x, x);
-            }
-            int main() { return 0; }" HAVE_AVX_VNNI)
+    set(AVX512_SOURCES src/kernels/avx512.cpp src/kernels/avx512-products.cpp src/kernels/avx512-codec.cpp src/kernels/avx512-pack.cpp)
+    target_sources(irodori PRIVATE ${AVX512_SOURCES})
+    if(WIN32)
+        set(AVX2_SOURCES src/kernels/avx2/avx2.cpp src/kernels/avx2/pack.cpp src/kernels/avx2/products.cpp)
+        target_sources(irodori PRIVATE ${AVX2_SOURCES})
+        if(MSVC)
+            # MSVC accepts explicit AVX-512 intrinsics. /arch:AVX512 would also affect shared inline functions.
+            set_source_files_properties(${AVX2_SOURCES} PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+            target_compile_definitions(irodori PRIVATE IRODORI_AVX_VNNI)
+            # The upstream sources use GCC unroll pragmas and (char) 0x80 for the int8 sign bit.
+            set_source_files_properties(${AVX512_SOURCES} PROPERTIES COMPILE_OPTIONS "/wd4068;/wd4310")
+        else()
+            set_source_files_properties(${AVX2_SOURCES} PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
+        endif()
     endif()
-    if(HAVE_AVX_VNNI)
-        target_compile_definitions(irodori PRIVATE IRODORI_AVX_VNNI)
-    endif()
-    if(MSVC)
-        # MSVC compiles AVX-512 intrinsics without /arch. /arch:AVX512 would also compile the inline functions these
-        # files share with the rest (the standard library's among them) for AVX-512, and the linker may keep that copy
-        # for every caller, so that a CPU without AVX-512 would fault outside these kernels.
-    else()
-        set_source_files_properties(src/kernels/avx512.cpp src/kernels/avx512-products.cpp PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512bf16;-mavx512vnni;-mfma")
+    if(NOT MSVC)
+        set_source_files_properties(${AVX512_SOURCES} PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512bf16;-mavx512vnni;-mfma")
     endif()
 endif()
 target_include_directories(irodori PUBLIC src)
@@ -89,9 +93,27 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     target_link_libraries(peak PRIVATE Threads::Threads)
 endif()
 
-add_executable(irodori-cpu tools/main.cpp tools/serve.cpp tools/models.cpp tools/process.cpp tools/sha256.cpp tools/voice.cpp tools/update.cpp)
+add_executable(attention-bench bench/attention.cpp)
+target_link_libraries(attention-bench PRIVATE irodori)
+
+add_executable(stage-profile bench/stage-profile.cpp)
+target_link_libraries(stage-profile PRIVATE irodori)
+
+# What `update` checks a release with, and its tests.
+add_library(irodori-release STATIC tools/release.cpp tools/signature.cpp tools/p256.cpp tools/sha256.cpp tools/sha512.cpp tools/process.cpp)
+# tools/process.h would shadow the CRT's <process.h> in <thread> on Windows.
+if(NOT WIN32)
+    target_include_directories(irodori-release PUBLIC tools)
+endif()
+if(MSVC)
+    target_compile_options(irodori-release PRIVATE /W4)
+else()
+    target_compile_options(irodori-release PRIVATE -Wall -Wextra)
+endif()
+
+add_executable(irodori-cpu tools/main.cpp tools/serve.cpp tools/models.cpp tools/voice.cpp tools/update.cpp)
 target_include_directories(irodori-cpu PRIVATE ${CMAKE_BINARY_DIR}/generated)
-target_link_libraries(irodori-cpu PRIVATE irodori)
+target_link_libraries(irodori-cpu PRIVATE irodori irodori-release)
 if(IRODORI_STATIC_RUNTIME AND NOT MSVC)
     target_link_options(irodori-cpu PRIVATE -static-libstdc++ -static-libgcc)
 endif()
@@ -119,3 +141,14 @@ target_link_libraries(synthesis-check PRIVATE irodori)
 
 add_executable(encoder-check tests/encoder-check.cpp)
 target_link_libraries(encoder-check PRIVATE irodori)
+
+add_executable(signature-check tests/signature-check.cpp)
+target_link_libraries(signature-check PRIVATE irodori-release)
+
+add_executable(update-check tests/update-check.cpp)
+target_link_libraries(update-check PRIVATE irodori-release)
+
+if(WIN32)
+    target_include_directories(signature-check PRIVATE tools)
+    target_include_directories(update-check PRIVATE tools)
+endif()

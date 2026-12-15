@@ -19,19 +19,19 @@
   日本語 · <a href="README.en.md">English</a>
 </p>
 
-## このフォークについて(Windows 版)
+## このフォークについて（Windows 版）
 
 これは [nyosegawa/irodori-cpu](https://github.com/nyosegawa/irodori-cpu) を Windows で動かすためのフォークです。公式のものではなく、元のリポジトリとは関係ありません。Windows 版についての問い合わせは、元のリポジトリではなく、このリポジトリへお願いします。
 
 - **Windows(MSVC)でそのまま動きます。** WSL は要りません。
-- **AVX-512 のない CPU のために、AVX2 の計算を足しました。** AVX2・FMA・F16C を使い、`int8` では AVX-VNNI があれば使います。i9-14900K では、元の版が AVX-512 のない CPU で使う汎用の計算より、約39倍速くなりました。
-- **音への戻し(codec)と DiT の、メモリの使い方を直しました**(Windows の道だけ)。出力の音は直す前とバイト単位で同じです。
-- **窓のないプロセスから動かしても遅くなりません。** Windows 11 は窓のないプロセスを効率モード(EcoQoS)にするので、`worker`・`say`・`voice` はそれを外します。
+- **AVX-512 のない CPU でも AVX2・FMA・F16C を使えます。** `int8` では AVX-VNNI があれば使い、なければ AVX2 の整数演算を使います。
+- **0.1.7の DiT と codec の改良を取り込みました。** 入力の変換を複数の層で共有し、音声に戻す最後の部分を短い区間に分けて計算します。`int8` は行ごとに丸めるため、同じ乱数の種でも以前の Windows 版とは読み方が変わることがあります。
+- **窓のないプロセスからの実行にも対応しています。** Windows 11 の効率モード(EcoQoS)で速度が落ちることがあるため、`worker`・`say`・`voice` はそれを外します。
 - **確かめたのは i9-14900K(Windows 11)の1台だけです。** ほかの AVX2 の CPU でも動くはずですが、確かめていません。Linux のビルドと、AVX-512 のある CPU での動きも、このフォークでは確かめていません。
 
 ### 使い方
 
-[Releases](../../releases) の `irodori-cpu-windows-x64-*.zip` を展開して、`irodori-cpu.exe` を使います。Visual C++ の再頒布パッケージは要りません。使い方は下の[クイックスタート](#クイックスタート)と同じです(Windows では `update` は使えません)。モデルは `%LOCALAPPDATA%\speech.cpp\models` に取得します(Windows 10 以降に入っている curl を使います)。
+[Releases](https://github.com/willailora/irodori-cpu/releases) の `irodori-cpu-windows-x64-*.zip` を展開して、`irodori-cpu.exe` を使います。Visual C++ の再頒布パッケージは要りません。使い方は下の[クイックスタート](#クイックスタート)と同じです(Windows では `update` は使えません)。モデルは `%LOCALAPPDATA%\speech.cpp\models` に取得します(Windows 10 以降に入っている curl を使います)。
 
 自分でビルドするときは、Visual Studio 2022 の C++ ビルドツールと CMake で次の2行を実行します。
 
@@ -42,28 +42,32 @@ cmake --build build-win --config Release
 
 ### i9-14900K での速さ
 
-v5-Small-MF・参照音声なし(`--voice none`)・スレッドは既定(32)で、1回の `say` で作るのにかかった時間です(2026年12月12日)。
+2026年12月15日に Core i9-14900K で Windows 版を比べました。v5-Small-MF の Q8_0 と voice file を使い、乱数の種を1、スレッド数を32にしました。短い文と長い文を worker にそれぞれ2回ずつ読ませ、2回目の時間を測りました。新旧を交互に3回ずつ測った中央値です。モデルの読み込みと WAV の保存は含みません。
 
-| 手数・精度 | 短い文(音声3.7秒) | 長い文(音声21.2秒) |
-|---|---|---|
-| 8手・`f32` | 1.79秒 | 6.68秒 |
-| 8手・`int8` | 1.27秒 | 4.40秒 |
-| 4手・`f32` | 1.25秒 | 4.76秒 |
-| 4手・`int8` | 0.84秒 | 3.03秒 |
+| 文 | 手数 | 精度 | 以前の Windows 版 | 0.1.7を取り込んだ後 | 0.1.7の RTFx |
+|---|---:|---|---:|---:|---:|
+| 長文(音声20.68秒) | 8 | `int8` | 5.045秒 | 2.755秒 | 7.505 |
+| 短文(音声3.84秒) | 8 | `int8` | 1.464秒 | 0.768秒 | 4.999 |
+| 長文(音声20.68秒) | 8 | `f32` | 6.667秒 | 5.403秒 | 3.828 |
+| 短文(音声3.84秒) | 8 | `f32` | 1.926秒 | 1.282秒 | 2.996 |
+| 長文(音声20.68秒) | 4 | `int8` | 3.317秒 | 1.938秒 | 10.672 |
+| 短文(音声3.84秒) | 4 | `int8` | 0.975秒 | 0.514秒 | 7.468 |
 
-20秒ほどの長い文では、4手だと後半に音の乱れが出たので、`--steps 8` をおすすめします。`int8` は `f32` と同じ文を別のテイクで読んだような音声になります。
+長文を8手で読んだときの作業セットの最大値は、`int8` で 2.67 GiB から 1.42 GiB に、`f32` で 3.08 GiB から 1.95 GiB になりました。RTFx は1秒で作れる音声の秒数です。比べた版と測定結果は [AGENTS.md](AGENTS.md) にあります。
 
-直す前と後の比べです(i9-14900K・v5-Small-MF)。
+長文には `--steps 8` をおすすめします。以前の試聴では、20秒ほどの文を4手で読ませると、後半に音の乱れが出ました。
 
-| | 直す前 | 直した後 |
-|---|---|---|
-| AVX-512 のない CPU での計算(音声4.5秒・4手・`f32`・8スレッド) | 143秒(元の汎用の計算) | 3.6秒(AVX2) |
-| 約21秒の長い文・8手・`f32` | 11.8秒 | 6.7秒 |
-| 同じ文・8手・`int8` | 11.3秒 | 4.7秒 |
-| メモリの山(`f32`) | 4.0 GiB | 3.1 GiB |
-| 窓のないプロセスから動かしたとき | 1.5〜2倍遅い | 窓のあるときと同じ |
+#### Windows の変更の前と後
 
-2行目からは、AVX2 の計算を足したあとの版と比べています。長い文の2行は、音への戻し(codec)と DiT のメモリの使い方を直したことによるものです。
+「変更前」と「変更後」は2026年12月12日の測定です。右端には12月15日の結果を載せました。同じ条件での新旧の比較には上の表を使ってください。
+
+| 測ったもの | 変更前 | 変更後 | 0.1.7を取り込んだ後 |
+|---|---|---|---|
+| 音声4.52秒・4手・`f32`・8スレッド | 143秒(汎用) | 3.6秒(AVX2) | 未測定 |
+| 長文・8手・`f32` | 11.8秒 | 6.7秒 | 5.403秒 |
+| 長文・8手・`int8` | 11.3秒 | 4.7秒 | 2.755秒 |
+| メモリの山(`f32`) | 4.0 GiB | 3.1 GiB | 1.95 GiB |
+| 窓のないプロセスから動かしたとき | 1.5〜2倍遅い | 窓のあるときと同じ | 効率モードを外す処理を継続 |
 
 ---
 
@@ -75,40 +79,40 @@ v5-Small-MF・参照音声なし(`--voice none`)・スレッドは既定(32)で�
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green?style=flat-square" alt="Apache License 2.0"></a>
 </p>
 
-irodori-cpu は、日本語の音声合成モデル [Irodori-TTS](https://github.com/Aratako/Irodori-TTS) の v5-Small と v5-Small-MF を GPU のないコンピュータで動かします。参照音声の声で読み上げるほか、声や話し方を言葉で指定することもできます。
+irodori-cpu は、日本語の音声合成モデル [Irodori-TTS](https://github.com/Aratako/Irodori-TTS) の v5-Small と v5-Small-MF を、GPU のないコンピュータで動かすプログラムです。録音した人の声で読み上げることも、声や話し方を言葉で指定することもできます。
 
-- **CPU だけで速く動きます。** 4 vCPU の AMD EPYC では、v5-Small-MF が1秒で2.2秒分の音声を作ります。speech.cpp を CPU で動かした場合の5.8倍です。`--precision int8` にすると4.0秒分になります。
-- **バイナリ1つで動きます。** Python も CUDA も要りません。モデルは最初に使うときに自動で取得します。
-- **speech.cpp の worker と同じ形式で使えます。** `speech worker` と同じ JSON Lines でやりとりし、voice file も共通です。
+- **CPU だけで速く動きます。** 4 vCPU の AMD EPYC では、v5-Small-MF が1秒で2.9秒分の音声を作ります。speech.cpp を CPU で動かすより約8倍速く、`--precision int8` では9.3秒分になります。
+- **バイナリ1つで動きます。** Python も CUDA も要りません。モデルは初めて使うときに取得します。
+- **speech.cpp の worker の代わりに使えます。** `speech worker` と同じ JSON Lines でやりとりし、モデルのファイルと voice file も共通です。
 - **公式の実装と照合しています。** テキストの正規化から音声まで、各段階の出力を公式の実装と比べています。
 
-前の音声の続きを話す機能には対応していません。ストリーミングもしません。irodori-cpu は1回のリクエストで60秒までの音声を作ります。長い文章は、skill の `read-aloud.py` が1文ずつ読んで1つのファイルにまとめます。
+1回のリクエストで作れる音声は60秒までです。長い文章は、skill の `read-aloud.py` が1文ずつ読んで1つのファイルにまとめます。前の音声の続きを話す機能とストリーミングには対応していません。
 
 > エージェントへ:このリポジトリを渡されて、読み上げや声づくりを頼まれたら、[skills/irodori-cpu/SKILL.md](skills/irodori-cpu/SKILL.md) を読んで、その手順に従ってください。
 
 ## インストール
 
-x86-64 の Linux(glibc 2.34 以降)で次のコマンドを実行します。
+x86-64 の Linux(glibc 2.34 以降)で次のコマンドを実行すると、`~/.local/bin/irodori-cpu` に入ります。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.sh | sh
 ```
 
-`~/.local/bin/irodori-cpu` から使えるようになります。もう一度実行すると最新の版に更新します。CPU に合わせて AVX-512 か AVX2(FMA、F16C が必要)を使います。どちらも使えない場合は低速な汎用の実装で動きます。
+新しい版が出たら `irodori-cpu update` で更新します。リリースには署名が付いていて、`update` は署名を確かめてから入れ替えます。署名が合わなければ、何も変えずに止まります。install.sh も、ssh-keygen があれば同じ署名を確かめます。鍵の指紋は `SHA256:mfIC586dgdUuOLNQMfOnF/NOy8XO02q46goF0rZiaec` と `SHA256:PrBMLwe/C4OGxpxhO4sX1BF+S9xDHpIAVZ/Al79tFgI` です。0.1.3 以前を使っている場合は、一度 `update` すると、その次の更新から署名が確かめられるようになります。
 
-ソースからビルドするには、CMake と C++17 のコンパイラを用意して `cmake -B build && cmake --build build -j` を実行します。
+Linux では AVX-512 のない CPU で低速な汎用の実装を使います。ソースからビルドするには、CMake と C++17 のコンパイラを用意して `cmake -B build && cmake --build build -j` を実行します。
 
 Windows x64 では、Visual Studio 2022 の C++ ビルドツールと CMake を使います。PowerShell で次の2行を実行すると、`build-win\Release\irodori-cpu.exe` ができます。Windows では `update` は使えないので、更新するときもビルドします。
 
 ```powershell
-cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64
+cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build-win --config Release
 ```
 
 ## クイックスタート
 
 ```sh
-# モデルを取得する(約1.7 GB。say などに名前を渡したときも、なければ取得する)
+# モデルを取得する(約1.7 GB。say などにモデルの名前を渡したときも、なければ取得する)
 irodori-cpu pull irodori-tts-v5-mf
 
 # 参照音声から voice file を作る
@@ -134,29 +138,31 @@ Muse のエージェントに、このリポジトリの URL とやりたいこ�
 https://github.com/nyosegawa/irodori-cpu で「今日はいい天気ですね。」と読み上げて。
 ```
 
-エージェントが irodori-cpu を入れて読み上げ、音声のファイルを渡します。作った音声と声は `/home/hatch/irodori/` に残るので、VM が入れ替わっても消えません。2回目からも同じように頼みます。
+エージェントが irodori-cpu を入れて読み上げ、音声のファイルを渡します。作った音声と声は `/home/hatch/irodori/` に保存されるので、VM が入れ替わっても消えません。
 
-ほかにも次のように頼めます。
+ほかにも次のように頼めます。どの頼み方でも、最初にこのリポジトリの URL を書きます。
 
-- **自分の声で読ませる。** 1人が話している数秒から数十秒の録音を、WAVE ファイルで添付します。「https://github.com/nyosegawa/irodori-cpu で、この録音の声を『わたしの声』として登録して」と頼み、そのあと「https://github.com/nyosegawa/irodori-cpu で、『わたしの声』で読み上げて」と頼みます。
-- **声を言葉で作る。** 「https://github.com/nyosegawa/irodori-cpu で、落ち着いた低い男性の声を作って」と頼みます。エージェントが候補を5つ作るので、聴いて1つ選びます。候補づくりには数分かかります。
-- **長い文章を読ませる。** テキストを添付して「https://github.com/nyosegawa/irodori-cpu で、この文章を読み上げて」と頼みます。
+- **自分の声で読ませる。** 1人が話している数秒から数十秒の録音を WAVE ファイルで添付し、「この録音の声を『わたしの声』として登録して」と頼みます。そのあとは「『わたしの声』で読み上げて」と頼みます。
+- **声を言葉で作る。** 「落ち着いた低い男性の声を作って」と頼むと、エージェントが候補を5つ作ります。聴き比べて1つ選びます。候補づくりには数分かかります。
+- **長い文章を読ませる。** テキストを添付して「この文章を読み上げて」と頼みます。
 
-本人の同意なく、ほかの人の声をまねることはできません。
+本人の同意なく、ほかの人の声をまねてはいけません。
 
-Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD EPYC 9D25 の VM で短い文を読ませると、1秒あたり約1.3秒分の音声を作りました(v5-Small-MF、int8、2スレッド)。VM によっては CPU が違い、2倍ほど遅くなることがあります。
+Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD EPYC 9D25 の VM で20文(約150秒分)を読ませると、1秒あたり約2.4秒分の音声を作りました(0.1.5、v5-Small-MF、`int8`、2スレッド)。CPU の違う VM に当たると、2倍ほど遅くなることがあります。
 
 ## モデル
 
-| 名前 | 元のモデル | 既定のステップ数 | 参照音声 | `none`(声を任せる) | voice caption | 話し方の指示 | タグ | ファイル(q8_0 / f16) |
-|---|---|---|---|---|---|---|---|---|
-| `irodori-tts-v5-mf` | [Aratako/Irodori-TTS-v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) | 4 | ✓ | ✓ | なし | ✓ | ✓ | 1.65 / 2.73 GB |
-| `irodori-tts-v5` | [Aratako/Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) | 40(guidance あり) | ✓ | ✓ | ✓ | ✓ | ✓ | 1.66 / 2.75 GB |
+| 名前 | 元のモデル | 既定のステップ数 | voice caption | ファイル(q8_0 / f16) |
+|---|---|---|---|---|
+| `irodori-tts-v5-mf` | [Aratako/Irodori-TTS-v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) | 4 | 使えない | 1.65 / 2.73 GB |
+| `irodori-tts-v5` | [Aratako/Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) | 40(guidance あり) | 使える | 1.66 / 2.75 GB |
 
-- 速さを優先するなら v5-Small-MF を使います。voice caption を使うときや、ステップ数と guidance を調整したいときは v5-Small を使います。
+どちらのモデルも、参照音声の声、声をモデルに任せる `--voice none`、話し方の指示(`--instructions`)、v5 のタグに対応しています。
+
+- ふだんは速い v5-Small-MF を使います。voice caption で声を作るときや、ステップ数と guidance を調整したいときは v5-Small を使います。
+- v5-Small で作った声を MF で使うには、その声で読ませた音声から voice file を作ります。
 - 名前だけを渡すと Q8_0 のファイルを使います。`irodori-tts-v5-mf:f16` のように `:f16` を付けると F16 のファイルを使います。
 - モデルのファイルは speech.cpp と同じフォルダに置くので、speech.cpp と共有できます。
-- v5-Small-MF は voice caption に対応していません。言葉で指定した声を MF で使うには、v5-Small で作った音声から voice file を作ります。
 
 ## コマンド
 
@@ -166,24 +172,24 @@ Muse の VM は 4 vCPU ですが、使える CPU は1.5個分ほどです。AMD 
 | `irodori-cpu worker MODEL` | 標準入力の JSON Lines に答える(speech.cpp の `speech worker` と同じ形式) |
 | `irodori-cpu voice REF.wav... OUT.voice.gguf` | 参照音声から voice file を作る |
 | `irodori-cpu pull NAME[:TYPE]...` | モデルを取得して、そのパスを表示する |
-| `irodori-cpu update [--check]` | 最新の版に更新する。`--check` では新しい版があるかだけを表示する |
+| `irodori-cpu update [--check]` | 署名を確かめて最新の版に更新する。`--check` では新しい版があるかだけを表示する |
 
-`say` と `worker` は speech.cpp と同じ名前のオプションを受け付けます(`--steps` や `--seed`、`--speed` など)。一覧は [docs/options.md](docs/options.md) にあります。
+`say` と `worker` は、speech.cpp と同じ名前のオプション(`--steps`、`--seed`、`--speed` など)を受け付けます。一覧は [docs/options.md](docs/options.md) にあります。
 
 ## 精度と速度
 
 `--precision` で、DiT と codec の行列積の精度を選べます。既定の `f32` がいちばん公式の実装に近い音声を出します。`bf16` と `int8` では、同じ文を別のテイクで読んだような音声になります。速度は CPU によって変わります。
 
-GCP の c4d-highcpu-4(AMD EPYC 9B45、4 vCPU)で20文(約150秒分)を読ませて測りました(2026年12月11日)。数字は1秒あたりに作れる音声の秒数(RTFx)です。
+GCP の c4d-highcpu-4(AMD EPYC 9B45、4 vCPU)で20文(約150秒分)を読ませた結果です(2026年12月15日)。速さは、1秒あたりに作れる音声の秒数(RTFx)で表しています。
 
 | | `f32` | `bf16` | `int8` |
 |---|---|---|---|
-| v5-Small-MF、4ステップ、4スレッド | 2.18 | 3.02 | 4.03 |
-| v5-Small、40ステップ、4スレッド | 0.340 | 0.543 | 0.750 |
-| v5-Small、16ステップ、4スレッド | 0.728 | 1.124 | 1.549 |
-| v5-Small-MF、CPU を1.5個分に制限、2スレッド | 1.68 | 2.46 | 3.25 |
-| CER(qwen3-asr-1.7b で聞き取り)、MF / v5-Small | 1.74% / 1.00% | 1.82% / 1.08% | 1.16% / 0.91% |
-| ピークメモリ、MF | 3.1 GiB | 3.0 GiB | 2.4 GiB |
+| v5-Small-MF、4ステップ、4スレッド | 2.86 | 5.32 | 9.34 |
+| v5-Small、40ステップ、4スレッド | 0.397 | 0.723 | 1.32 |
+| v5-Small、16ステップ、4スレッド | 0.871 | 1.60 | 2.88 |
+| v5-Small-MF、CPU を1.5個分に制限、2スレッド | 2.13 | 3.94 | 6.41 |
+| CER(qwen3-asr-1.7b で聞き取り)、MF / v5-Small | 1.66% / 1.00% | 1.66% / 1.00% | 1.33% / 1.00% |
+| ピークメモリ、MF | 2.0 GiB | 2.0 GiB | 1.4 GiB |
 
 同じ CPU で speech.cpp の worker を動かすと、v5-Small-MF は0.374、v5-Small の40ステップは0.094でした。`bf16` と `int8` にはそれぞれ AVX512_BF16 と AVX512_VNNI を使いました。AVX2 での計算方法は [docs/options.md](docs/options.md) にあります。照合の結果は [docs/accuracy.md](docs/accuracy.md) にあります。
 

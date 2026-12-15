@@ -1,6 +1,7 @@
 #!/bin/bash
 # Checks a published release as a new user meets it, on Linux x86-64: install.sh from main through curl into an empty
-# home folder, then --version, update --check, pull, voice, say at f32 and int8, and a worker's answer and refusal.
+# home folder, its signature checked, then --version, update --check, pull, voice, say at f32 and int8, and a worker's
+# answer and refusal.
 # With --from X.Y.Z it first installs that release and checks that `irodori-cpu update` moves it to the latest.
 #
 #   bash install-check.sh REF.wav [--expect X.Y.Z] [--from X.Y.Z] [--fresh-models]
@@ -30,7 +31,8 @@ trap 'rm -rf "$H"' EXIT
 models=${SPEECH_MODEL_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/speech.cpp/models}
 [ "$fresh" = yes ] && models=$H/models
 I=$H/.local/bin/irodori-cpu
-install=https://raw.githubusercontent.com/nyosegawa/irodori-cpu/main/install.sh
+# IRODORI_RELEASE_REPOSITORY names another repository for a rehearsal of the release steps.
+install=https://raw.githubusercontent.com/${IRODORI_RELEASE_REPOSITORY:-nyosegawa/irodori-cpu}/main/install.sh
 failed=0
 results=()
 
@@ -47,13 +49,16 @@ check() {  # name, then whether it passed
 if [ -n "$from" ]; then
   run "curl -fsSL $install | sh -s -- --version $from --no-modify-path"
   check "install $from" "$( [ "$(run "$I --version" | tail -1)" = "irodori-cpu $from" ] && echo yes || echo no)"
-  run "$I update"
+  out=$(run "$I update"); echo "$out"
   check "update from $from" "$( run "$I --version" | tail -1 | grep -q "^irodori-cpu ${expect:-}" && echo yes || echo no)"
+  # install.sh's words when an older update runs it, update's own otherwise.
+  check "update checked the signature" "$(echo "$out" | grep -qE "signed with (irodori-cpu's key|the key)" && echo yes || echo no)"
   check "update removed $from" "$( [ ! -d "$H/.local/share/irodori-cpu/$from" ] && echo yes || echo no)"
 else
   out=$(run "curl -fsSL $install | sh")
   echo "$out"
   check "install" "$(echo "$out" | grep -q '^Installed irodori-cpu' && echo yes || echo no)"
+  check "install checked the signature" "$(echo "$out" | grep -q "signed with irodori-cpu's key" && echo yes || echo no)"
   check "PATH added to ~/.bashrc" "$(grep -qx 'export PATH="$HOME/.local/bin:$PATH"' "$H/.bashrc" 2>/dev/null && echo yes || echo no)"
 fi
 

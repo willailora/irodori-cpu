@@ -1,6 +1,7 @@
 // Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md.
 #include "gguf.h"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -225,14 +226,76 @@ Gguf::~Gguf() {
 #endif
 }
 
-void Gguf::release() const {
+void Gguf::release(std::initializer_list<const char *> prefixes) const {
+    // The pages of a private read-only file mapping are dropped and read from the file again on the next access. Kept,
+    // they raised the worker's peak resident memory to 4.33 GiB with a model file of 1.92 GB (development machine,
+    // 2026-12-10), against Muse's 5.5 GiB in all. Each component releases its own once packed, so that the file's
+    // pages and every packed copy are not resident at once; the norms, biases and alphas under 64 KiB, which every
+    // request reads, stay.
 #ifdef _WIN32
-    // Windows reclaims clean mapped pages under pressure. The embedding rows still need the view.
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    const uintptr_t page = info.dwPageSize;
 #else
-    // The pages of a private read-only file mapping are dropped and read from the file again on the next access.
-    if (map_ && madvise(map_, size_, MADV_DONTNEED) != 0) throw std::runtime_error("cannot release the pages of " + path_);
+    const uintptr_t page = (uintptr_t) sysconf(_SC_PAGESIZE);
 #endif
+    std::vector<std::pair<uintptr_t, uintptr_t>> ranges;
+    for (const auto & [name, t] : tensors_) {
+        if (t.bytes < 64 * 1024) continue;
+        for (const char * p : prefixes) {
+            if (name.rfind(p, 0) != 0) continue;
+            ranges.emplace_back((uintptr_t) t.data, (uintptr_t) t.data + t.bytes);
+            break;
+        }
+    }
+    std::sort(ranges.begin(), ranges.end());
+    for (size_t i = 0; i < ranges.size();) {
+        uintptr_t begin = ranges[i].first, end = ranges[i].second;
+        for (i++; i < ranges.size() && ranges[i].first <= end; i++) end = std::max(end, ranges[i].second);
+        // Only whole pages, so that a small tensor sharing a page with a large one keeps it.
+        begin = (begin + page - 1) & ~(page - 1);
+        end &= ~(page - 1);
+#ifdef _WIN32
+        // Our read-only view is never locked. VirtualUnlock on unlocked pages removes them
+        // from the working set, reporting ERROR_NOT_LOCKED. A future read can still fault them in.
+        if (end > begin) VirtualUnlock(reinterpret_cast<void *>(begin), end - begin);
+#else
+        if (end > begin && madvise((void *) begin, end - begin, MADV_DONTNEED) != 0) {
+            throw std::runtime_error("cannot release the pages of " + path_);
+        }
+#endif
+    }
 }
+
+#ifdef _WIN32
+// Windows has no per-tensor MADV_RANDOM for this view. Request just the selected rows.
+void Gguf::read_rows_only(const Tensor &) const {}
+
+void Gguf::prefetch(const void * data, size_t bytes) const {
+    // A hint only. Keep demand paging on systems without PrefetchVirtualMemory.
+    using Prefetch = BOOL (WINAPI *)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
+    static const auto prefetch = reinterpret_cast<Prefetch>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "PrefetchVirtualMemory"));
+    WIN32_MEMORY_RANGE_ENTRY row{const_cast<void *>(data), bytes};
+    if (prefetch && bytes) prefetch(GetCurrentProcess(), 1, &row, 0);
+}
+#else
+void Gguf::prefetch(const void * data, size_t bytes) const {
+    const uintptr_t page = (uintptr_t) sysconf(_SC_PAGESIZE);
+    const uintptr_t begin = (uintptr_t) data & ~(page - 1);
+    const uintptr_t end = ((uintptr_t) data + bytes + page - 1) & ~(page - 1);
+    if (madvise((void *) begin, end - begin, MADV_WILLNEED) != 0) throw std::runtime_error("cannot read ahead in " + path_);
+}
+
+void Gguf::read_rows_only(const Tensor & t) const {
+    // A fault otherwise reads around its page: on Muse's btrfs, whose readahead is 4 MiB, a request's text stage read
+    // 115 MB for the embedding rows of one sentence, 816 bytes each, and took 2.17 s at the disk's 55 MB/s
+    // (2026-12-14).
+    const uintptr_t page = (uintptr_t) sysconf(_SC_PAGESIZE);
+    const uintptr_t begin = (uintptr_t) t.data & ~(page - 1);
+    const uintptr_t end = ((uintptr_t) t.data + t.bytes + page - 1) & ~(page - 1);
+    if (madvise((void *) begin, end - begin, MADV_RANDOM) != 0) throw std::runtime_error("cannot advise the pages of " + t.name);
+}
+#endif
 
 const Tensor & Gguf::tensor(const std::string & name) const {
     const auto it = tensors_.find(name);

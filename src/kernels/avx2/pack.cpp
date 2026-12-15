@@ -4,7 +4,7 @@
 #include <cstring>
 #include <stdexcept>
 
-#include "avx2.h"
+#include "input.h"
 #include "numeric.h"
 #include "parallel.h"
 
@@ -33,72 +33,64 @@ void expand(const Source & w, int64_t r, float * row) {
 
 }  // namespace
 
-// A panel holds consecutive output channels for each input, or four consecutive bytes per channel for vpdpbusd.
-void pack(const Source & w, Format format, Packed & p) {
+// [tap][16 outputs][input][output lane], or groups of four inputs per lane for int8.
+// A single output and the exact float dots read the input dimension contiguously.
+template <bool Exact> void pack(const Source & w, Format format, Packed & p) {
     if (format == Format::F32 && w.type != DType::F32) throw std::logic_error("an F32 weight is packed from F32 alone");
     if (w.type == DType::Q8_0 && w.in % kBlock) throw std::logic_error("Q8_0 rows need whole blocks");
     p.format = format;
     p.in = w.in;
     p.out = w.out;
     p.k = w.k;
-    const int64_t cols = format == Format::Int8 ? kIntCols : kCols;
-    const int64_t ot = tiles(w.out, cols), nb = tiles(w.in, kBlock), rows = w.k * ot * cols;
-    if (format == Format::Int8) {
-        p.store.assign((size_t) (rows * nb * kBlock), 0);
-        p.scales.assign((size_t) (rows * nb), 0.0f);
-        p.sums.assign(p.scales.size(), 0);
-    } else {
-        p.store.assign((size_t) (rows * w.in) * (format == Format::F32 ? 4 : 2), 0);
+    const bool i8 = format == Format::Int8;
+    const int64_t cols = w.out == 1 || (Exact && !i8) ? 1 : kCols;
+    const int64_t ot = tiles(w.out, cols), rows = w.k * ot * cols;
+    const int64_t width = i8 ? tiles(w.in, kBlock) * kBlock : w.in;
+    const int64_t size = i8 ? 1 : format == Format::F32 ? 4 : 2;
+    p.store.reset(new uint8_t[rows * width * size]);
+    p.values = p.store.get();
+    if (i8) {
+        p.scales.resize(rows);
+        p.sums.resize(rows);
     }
     parallel_for(w.k * ot, [&](int64_t panel) {
         const int64_t first = panel % ot * cols;
-        std::vector<float> row((size_t) w.in);
+        thread_local Scratch<float> tmp;
+        thread_local Scratch<int8_t> bytes;
+        float * row = tmp.get(w.in);
+        int8_t * q = i8 ? bytes.get(width) : nullptr;
+        uint8_t * base = p.store.get() + panel * cols * width * size;
+        if (first + cols > w.out) std::memset(base, 0, cols * width * size);
         for (int64_t c = 0; c < cols && first + c < w.out; c++) {
             const int64_t r = panel / ot * w.out + first + c;
-            const int64_t at = panel * w.in * cols + c;
-            if (format == Format::F32) {
-                const auto * src = static_cast<const float *>(w.data) + r * w.in;
-                auto * dst = reinterpret_cast<float *>(p.store.data()) + at;
-                for (int64_t i = 0; i < w.in; i++) dst[i * kCols] = src[i];
-            } else if (format == Format::F16 && w.type == DType::F16) {
-                const auto * src = static_cast<const uint16_t *>(w.data) + r * w.in;
-                auto * dst = reinterpret_cast<uint16_t *>(p.store.data()) + at;
-                for (int64_t i = 0; i < w.in; i++) dst[i * kCols] = src[i];
-            } else if (format != Format::Int8) {
-                expand(w, r, row.data());
-                auto * dst = reinterpret_cast<uint16_t *>(p.store.data()) + at;
+            expand(w, r, row);
+            if (i8) {
+                const int64_t idx = panel * cols + c;
+                p.scales[idx] = quantize_row(row, w.in, q, false);
+                int32_t sum = 0;
+                for (int64_t i = 0; i < width; i++) sum += q[i];
+                p.sums[idx] = -128 * sum;
+                for (int64_t i = 0; i < width; i += 4) std::memcpy(base + i * cols + c * 4, q + i, 4);
+            } else if (format == Format::F32) {
+                auto * dst = reinterpret_cast<float *>(base) + c;
+                for (int64_t i = 0; i < w.in; i++) dst[i * cols] = row[i];
+            } else {
+                auto * dst = reinterpret_cast<uint16_t *>(base) + c;
                 int64_t i = 0;
                 if (format == Format::F16) {
                     for (; i + 8 <= w.in; i += 8) {
                         alignas(16) uint16_t h[8];
-                        _mm_store_si128((__m128i *) h, _mm256_cvtps_ph(_mm256_loadu_ps(row.data() + i), _MM_FROUND_TO_NEAREST_INT));
-                        for (int j = 0; j < 8; j++) dst[(i + j) * kCols] = h[j];
+                        _mm_store_si128((__m128i *) h, _mm256_cvtps_ph(_mm256_loadu_ps(row + i), _MM_FROUND_TO_NEAREST_INT));
+                        for (int j = 0; j < 8; j++) dst[(i + j) * cols] = h[j];
                     }
                 }
-                for (; i < w.in; i++) dst[i * kCols] = format == Format::BF16 ? bf16_bits(row[i]) : f16_bits(row[i]);
-            } else {
-                if (w.type != DType::Q8_0) expand(w, r, row.data());
-                for (int64_t j = 0; j < nb; j++) {
-                    const int64_t block = (panel * nb + j) * kIntCols;
-                    int8_t quantized[kBlock];
-                    const int8_t * q = quantized;
-                    if (w.type == DType::Q8_0) {
-                        const Q8Block & b = static_cast<const Q8Block *>(w.data)[r * nb + j];
-                        p.scales[block + c] = f16_to_f32(b.d);
-                        q = b.q;
-                    } else {
-                        p.scales[block + c] = quantize_block(row.data() + j * kBlock, std::min(kBlock, w.in - j * kBlock), quantized);
-                    }
-                    auto * dst = p.store.data() + block * kBlock + c * 4;
-                    int32_t sum = 0;
-                    for (int i = 0; i < kBlock; i++) sum += q[i];
-                    for (int i = 0; i < kBlock; i += 4) std::memcpy(dst + i * kIntCols, q + i, 4);
-                    p.sums[block + c] = 128 * sum;
-                }
+                for (; i < w.in; i++) dst[i * cols] = format == Format::BF16 ? bf16_bits(row[i]) : f16_bits(row[i]);
             }
         }
     });
-    p.values = p.store.data();
 }
+
+template void pack<true>(const Source &, Format, Packed &);
+template void pack<false>(const Source &, Format, Packed &);
 
 }  // namespace irodori::avx2

@@ -2,50 +2,29 @@
 #pragma once
 
 #include <algorithm>
-#include <atomic>
 #include <cstdint>
-#include <thread>
-#include <vector>
+#include <type_traits>
 
 #include "kernels.h"
 
 namespace irodori {
 
-#ifdef _WIN32
-void run_workers(int workers, void (*run)(void *), void * context);
-inline thread_local bool in_parallel_loop = false;
-#endif
+/** Runs call(ctx, i) for i in [0, n) on `workers` threads, the caller's among them. */
+void run_parallel(int64_t n, int workers, void (*call)(void * ctx, int64_t i), void * ctx);
+
+/** Whether this thread is inside a parallel_for, whose nested calls run on it alone. */
+bool in_parallel();
 
 /** Runs fn(i) for i in [0, n), the items taken in turn by threads() threads. */
 template <typename F> void parallel_for(int64_t n, F && fn) {
     const int workers = (int) std::min<int64_t>(threads(), n);
-#ifdef _WIN32
-    // A decoder tile already owns a worker. Its kernels must not submit more work and wait for it.
-    if (workers <= 1 || in_parallel_loop) {
-#else
-    if (workers <= 1) {
-#endif
+    if (workers <= 1 || in_parallel()) {
         for (int64_t i = 0; i < n; i++) fn(i);
         return;
     }
-    std::atomic<int64_t> next{0};
-    auto work = [&] {
-#ifdef _WIN32
-        struct Scope {
-            Scope() { in_parallel_loop = true; }
-            ~Scope() { in_parallel_loop = false; }
-        } scope;
-#endif
-        for (int64_t i; (i = next.fetch_add(1)) < n;) fn(i);
-    };
-#ifdef _WIN32
-    run_workers(workers, [](void * context) { (*static_cast<decltype(work) *>(context))(); }, &work);
-#else
-    std::vector<std::thread> pool;
-    for (int w = 1; w < workers; w++) pool.emplace_back(work);
-    work();
-    for (std::thread & t : pool) t.join();
-#endif
+    using Fn = std::remove_reference_t<F>;
+    run_parallel(n, workers, [](void * f, int64_t i) { (*static_cast<Fn *>(f))(i); },
+                 const_cast<void *>(static_cast<const void *>(&fn)));
 }
 
 }  // namespace irodori
