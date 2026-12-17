@@ -1100,7 +1100,7 @@ on the second, medians in seconds from the request to the end line with base64 d
 | 25 (3.84 s) | 0.2.0 | 0.095 | 0.397 | 0.160 | 0.653 | 0.606 | 5.880 | 0.93 GiB |
 
 1.05 and 1.08 times as fast. `voice` made the voice file in 3.01 s where 0.1.7-win.1 took 10.70 s; a voice file of
-0.1.7-win.1 loads in this build. The 32-thread measurements took 6.5 minutes of the machine in all.
+0.1.7-win.1 loads in this build. The 32-thread measurements took 6.6 minutes of the machine in all.
 
 `kernels-check` passes for `avx-vnni` and `avx2` at the three precisions, its int8 products and spectral units equal to
 plain's. The 21 characters at 4 steps and seed 0 gave 216,960 samples from each set; at int8 `avx-vnni` and `avx2` are
