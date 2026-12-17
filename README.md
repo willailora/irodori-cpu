@@ -41,6 +41,29 @@ cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64 -DCMAKE_MSVC_RUNTIME_L
 cmake --build build-win --config Release
 ```
 
+### 蒸留したデコーダーで 24 kHz の WAV を作る
+
+MF 版と v5-Small でも、モデルのファイルを変えずに DeNA が蒸留した4種類のデコーダーを使えます。24 kHz 版を選ぶと `say` は 24 kHz の WAV を出力します。12 kHz より上の音は出ません。
+
+デコーダーは DeNA の配布物です。ライセンスは[配布元](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder)を見てください。配布元から4種類のフォルダーをまとめて取得し、次のように小さな GGUF ファイルにまとめます。
+
+```powershell
+python -m pip install numpy safetensors
+python tools/convert-codec-decoders.py <取得したフォルダー> decoders.gguf
+```
+
+`say` に `--codec-decoders decoders.gguf` を足し、`--codec-decoder w384-24k` のように表の名前で選びます。
+
+合成にかかった時間を i9-14900K（32 スレッド、MF 版 Q8_0、8 手、`int8`）で測りました。温まった `worker` で5種類を順に切り替えて3回ずつ測った中央値です。
+
+| デコーダー | 長文（音声 20.7 秒） | 短文（音声 3.8 秒） |
+|---|---:|---:|
+| `original` | 2.49 秒 | 0.68 秒 |
+| `w768-48k` | 1.91 秒 | 0.58 秒 |
+| `w384-48k` | 1.79 秒 | 0.55 秒 |
+| `w768-24k` | 1.83 秒 | 0.57 秒 |
+| `w384-24k` | 1.72 秒 | 0.50 秒 |
+
 ### i9-14900K での速さ
 
 2026年12月15日に Core i9-14900K で、前のリリース `v0.1.1-win.1`(d1805b9)と、元の0.1.7を取り込んだ `v0.1.7-win.1` を比べました。v5-Small-MF の Q8_0 と voice file を使い、乱数の種を1、スレッド数を32にしました。短い文と長い文を worker にそれぞれ2回ずつ読ませ、2回目の時間を測りました。新旧を交互に3回ずつ測った中央値です。モデルの読み込みと WAV の保存は含みません。

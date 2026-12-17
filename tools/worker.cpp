@@ -176,7 +176,7 @@ private:
 struct Collecting {
     int64_t next_seq = 0;
 #ifdef _WIN32
-    int sample_rate = 0;  // 出力の chunk をそのまま次の入力にした場合
+    int sample_rate = 0;  // Keep the rate when an output chunk is reused as input.
 #endif
     std::vector<int16_t> pcm;
 };
@@ -206,7 +206,7 @@ void read_chunk(const std::map<std::string, JsonScalar> & message, Collecting & 
         if (key == "sample_rate") {
             const auto rate = whole_number(value, 1);
             if (!rate || (c.sample_rate && c.sample_rate != *rate))
-                throw RequestError("invalid_argument", "前の音声の sample_rate を統一してください", key);
+                throw RequestError("invalid_argument", "use the same sample_rate for all chunks of the original audio", key);
             c.sample_rate = (int) *rate;
             continue;
         }
@@ -353,7 +353,7 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
                 sample_rate = (int) *n;
 #ifdef _WIN32
                 if (chunks->sample_rate && chunks->sample_rate != sample_rate)
-                    throw RequestError("invalid_argument", "chunk と synthesize で前の音声の周波数が異なります", "sample_rate");
+                    throw RequestError("invalid_argument", "sample_rate in synthesize must match the original audio chunks", "sample_rate");
 #endif
             } else if (chunks) {
                 throw RequestError("invalid_argument", "the message has no \"sample_rate\", the rate of the chunks' audio in Hz", "sample_rate");

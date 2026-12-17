@@ -19,7 +19,7 @@ inline constexpr char kOwnDecoder[] = "original";
 /** The decoders the file holds: the codec's own, then the distilled ones, of which an older file holds none. */
 std::vector<std::string> codec_decoders(const Gguf & model);
 
-// 外部 GGUF の各デコーダー。重みのページは選択時に初めて読む。
+// Each entry describes one decoder in the external GGUF. We read its weights only when selected.
 struct DecoderSpec {
     const Gguf & file;
     int hop, sample_rate;
@@ -28,7 +28,7 @@ struct DecoderSpec {
 
 std::map<std::string, DecoderSpec> external_decoders(const Gguf & file);
 
-/** 毎秒 25 フレームの潜在を、選んだデコーダーの周波数で音声に戻す。 */
+/** Decode a latent at 25 frames per second into audio at the selected decoder's sample rate. */
 class Codec {
 public:
     Codec(const Gguf & model, const Kernels & kernels, const std::string & decoder = kOwnDecoder);

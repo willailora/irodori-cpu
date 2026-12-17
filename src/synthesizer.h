@@ -132,7 +132,7 @@ public:
     const std::vector<std::string> & decoders() const { return decoders_; }
 
     bool low_memory() const { return low_memory_; }
-    // エンコーダーと長さ予測は常にモデル側の周波数を使う。
+    // The encoder and duration predictor always use the model's sample rate.
     int sample_rate() const { return sample_rate_; }
     int sample_rate(const std::string & decoder) const {
         const auto it = external_.find(decoder);

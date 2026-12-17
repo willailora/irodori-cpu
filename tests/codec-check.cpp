@@ -118,9 +118,9 @@ bool check(const Codec & codec, const std::vector<float> & latent, const std::st
 }
 
 #ifdef _WIN32
-// 外部デコーダーだけの照合。各ディレクトリに dit_x.npy と decoder-<名前>/wav.npy を置く。
+// Check external decoders alone. Each directory must contain dit_x.npy and decoder-<name>/wav.npy.
 bool check_external(const Gguf & file, const Kernels & kernels, double bound, int count, char ** dirs) {
-    if (!count) throw std::runtime_error("比較用のディレクトリを指定してください");
+    if (!count) throw std::runtime_error("specify at least one reference directory");
     bool ok = true;
     for (const auto & [name, spec] : external_decoders(file)) {
         Codec codec(spec, kernels, name);
@@ -129,13 +129,13 @@ bool check_external(const Gguf & file, const Kernels & kernels, double bound, in
             const std::string dir = dirs[i];
             const Npy x = read_npy(dir + "/dit_x.npy");
             if (x.shape.size() != 3 || x.shape[0] != 1 || x.shape[1] < 1 || x.shape[2] != codec.latent_dim())
-                throw std::runtime_error(dir + " の潜在は [1, フレーム, 32] が必要です");
+                throw std::runtime_error(dir + " must contain a latent of shape [1, frames, 32]");
             std::vector<float> emitted;
             const auto samples = codec.decode(x.data, nullptr, [&](const float * p, int64_t n) {
                 emitted.insert(emitted.end(), p, p + n);
             });
             if (emitted != samples || (int64_t) samples.size() != x.shape[1] * codec.hop())
-                throw std::runtime_error(dir + " の区間出力または標本数が合いません");
+                throw std::runtime_error(dir + ": chunked output or sample count differs");
             const Diff d = compare(samples, read_npy(dir + "/decoder-" + name + "/wav.npy").data, (int64_t) samples.size(), 1);
             std::printf("%s %s %.4f dB\n", name.c_str(), dirs[i], d.snr_db);
             ok = ok && d.snr_db > bound;

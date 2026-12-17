@@ -1,4 +1,4 @@
-"""DeNA の 4 種類のデコーダーを irodori-cpu 用の GGUF 1 ファイルにまとめる。
+"""Pack DeNA's four decoders into one GGUF file for irodori-cpu.
 
 python -B tools/convert-codec-decoders.py models/decoders decoders.gguf
 """
@@ -34,7 +34,7 @@ def field(key, value):
 
 
 def write_gguf(path, metadata, tensors):
-    # GGUF v3。次元は連続する軸から順に記録し、各テンソルを 32 バイト境界に置く。
+    # GGUF v3 lists the contiguous dimension first. Align each tensor to 32 bytes.
     with path.open("xb") as f:
         f.write(struct.pack("<4sIQQ", b"GGUF", 3, len(tensors), len(metadata)))
         for key, value in metadata.items():
@@ -55,7 +55,7 @@ def convert(folder, metadata, tensors):
     cfg = json.loads((folder / "config.json").read_text(encoding="utf-8"))
     width, sr = cfg["width"], cfg["sample_rate"]
     if sr not in RATES or width not in (384, 768) or folder.name != f"w{width}-{sr // 1000}k":
-        raise ValueError(f"{folder} と config.json の幅または周波数が合いません")
+        raise ValueError(f"{folder}: width or sample rate does not match config.json")
     rates = RATES[sr]
     prefix = f"codec.distilled.{folder.name}."
     key = "irodori-tts." + prefix
@@ -67,7 +67,7 @@ def convert(folder, metadata, tensors):
     def take(name, shape):
         x = state.pop(name)
         if x.dtype != np.dtype("<f4") or x.shape != shape or not np.isfinite(x).all():
-            raise ValueError(f"{folder.name}/{name} は有限の F32 {shape} が必要です")
+            raise ValueError(f"{folder.name}/{name} must contain finite F32 values of shape {shape}")
         return x
 
     def snake(src, dst, channels):
@@ -76,8 +76,8 @@ def convert(folder, metadata, tensors):
         tensors[prefix + dst + ".inv_alpha"] = np.reciprocal(a + np.float32(1e-9))
 
     def conv(src, dst, cin, cout, k, up=False):
-        # 通常の重み [出力, 入力, 幅] と転置畳み込み [入力, 出力, 幅] を
-        # どちらも [幅, 出力, 入力] の順で格納する。
+        # Store both ordinary weights [out, in, width] and transposed convolution
+        # weights [in, out, width] in [width, out, in] order.
         shape = (cin, cout, k) if up else (cout, cin, k)
         w = take(src + ".weight", shape)
         tensors[prefix + dst + ".weight"] = w.transpose(2, 1, 0) if up else w.transpose(2, 0, 1)
@@ -100,7 +100,7 @@ def convert(folder, metadata, tensors):
     snake("post.0", "out_snake", channels)
     conv("post.1", "conv_out", channels, 1, 7)
     if state:
-        raise ValueError(f"{folder.name} に未変換の重みがあります {list(state)}")
+        raise ValueError(f"{folder.name}: unconverted weights: {list(state)}")
 
 
 def main():
@@ -122,7 +122,7 @@ def main():
     for name in NAMES:
         convert(args.directory / name, metadata, tensors)
     write_gguf(args.output, metadata, tensors)
-    print(f"{args.output}  {len(tensors)} テンソル  {args.output.stat().st_size:,} バイト")
+    print(f"{args.output}  {len(tensors)} tensors  {args.output.stat().st_size:,} bytes")
 
 
 if __name__ == "__main__":

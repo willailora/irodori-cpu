@@ -83,9 +83,9 @@ Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Prec
     if (decoders) {
         if (m_.u64("irodori-tts.latent_dim") != 32 || m_.u64("speech.sample_rate") != 48000 ||
             m_.u64("irodori-tts.codec.hop_length") != 1920)
-            throw std::runtime_error("外部デコーダーには毎秒 25 フレームの v5 モデルが必要です");
+            throw std::runtime_error("--codec-decoders requires a v5 model with 25 latent frames per second");
         external_ = external_decoders(*decoders);
-        // 同名のものはモデル内蔵を優先し、PDD の選択肢と結果を保つ。
+        // Prefer the model's own copy of each decoder to preserve PDD's choices and output.
         for (const auto & name : decoders_) external_.erase(name);
         for (const auto & entry : external_) decoders_.push_back(entry.first);
     }
@@ -405,7 +405,7 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     t0 = std::chrono::steady_clock::now();
     scope.emplace(out.stages, Stage::Codec);
     Codec & codec = this->codec(r.decoder);
-    // 予測と切り詰めはモデルの標本数。固定秒数の端数も含め、出力の標本数に一度だけ換算する。
+    // Predict and trim in model samples. Convert to output samples only once, even for a partial final frame.
     if (codec.hop() != codec_hop_) samples = std::max<int64_t>(1, samples * codec.hop() / codec_hop_);
     // The samples before the cut depend on no frame beyond the codec's reach past it, so the rest is not decoded.
     const int decoded = std::min(length.frames, (int) ((samples + codec.hop() - 1) / codec.hop()) + codec.reach());

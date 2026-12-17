@@ -91,7 +91,7 @@ CommandLine parse(int argc, char ** argv) {
 #ifdef _WIN32
         } else if (!server && a == "--codec-decoders") {
             o.codec_decoders = value();
-            if (o.codec_decoders.empty()) throw std::runtime_error("--codec-decoders に GGUF を指定してください");
+            if (o.codec_decoders.empty()) throw std::runtime_error("--codec-decoders takes a GGUF file");
 #endif
         } else if (a == "--low-memory") {
             if (has_inline) throw std::runtime_error("--low-memory takes no value");
@@ -196,7 +196,7 @@ int options_command(const CommandLine & o, const Options & options, const std::s
                 "  --threads N                %d (%s)\n"
                 "  --precision P[,PART=P]...  %s; P is f32, bf16 or int8, a PART dit, codec or attention (f32 or bf16)\n"
 #ifdef _WIN32
-                "  --codec-decoders FILE      外部デコーダーの GGUF。--codec-decoder で選択\n"
+                "  --codec-decoders FILE      Load extra decoders from GGUF for --codec-decoder\n"
 #endif
                 "  --low-memory               builds each stage when it runs and frees it after\n"
                 "  --add-voice NAME=FILE      a voice file the worker and serve take by NAME\n",

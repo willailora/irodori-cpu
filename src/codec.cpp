@@ -32,7 +32,7 @@ std::vector<std::string> codec_decoders(const Gguf & m) {
 
 std::map<std::string, DecoderSpec> external_decoders(const Gguf & file) {
     if (file.str("general.architecture") != "irodori-tts-codec-decoders" || file.u64("irodori-tts.latent_dim") != 32)
-        throw std::runtime_error("--codec-decoders に対応しない GGUF です");
+        throw std::runtime_error("--codec-decoders takes a codec decoder GGUF with 32 latent channels");
     std::map<std::string, DecoderSpec> result;
     for (const std::string & name : file.strings("irodori-tts.codec.distilled_decoders")) {
         const std::string prefix = "codec.distilled." + name + ".";
@@ -41,14 +41,14 @@ std::map<std::string, DecoderSpec> external_decoders(const Gguf & file) {
         const auto rates = file.ints(key + "decoder_rates");
         if ((hz != 24000 && hz != 48000) || hop != hz / 25 ||
             rates != std::vector<int64_t>{12, 10, hz == 24000 ? 4 : 8, 2})
-            throw std::runtime_error(name + " の周波数、ホップ長または拡大率が不正です");
+            throw std::runtime_error(name + " has an invalid sample rate, hop length or upsampling ratio");
         if (name.empty() || name == kOwnDecoder || !result.emplace(name, DecoderSpec{file, (int) hop, (int) hz, rates}).second)
-            throw std::runtime_error("外部デコーダー名が不正または重複しています " + name);
+            throw std::runtime_error("invalid or duplicate external decoder name: " + name);
 
-        // ヘッダーだけで全層の接続を検査する。幅の違う残差や Snake をカーネルへ渡さない。
+        // Check the layers against the header alone so the kernels never see a residual or Snake of the wrong width.
         const auto check = [&](const std::string & layer, std::vector<int64_t> shape) {
             const Tensor & t = file.tensor(prefix + layer);
-            if (t.type != DType::F32 || t.ne != shape) throw std::runtime_error(t.name + " の型または形が不正です");
+            if (t.type != DType::F32 || t.ne != shape) throw std::runtime_error(t.name + " must be F32 and match the layer's shape");
         };
         const auto conv = [&](const std::string & layer, int64_t in, int64_t out, int64_t k) {
             check(layer + ".weight", {in, out, k});
@@ -62,7 +62,7 @@ std::map<std::string, DecoderSpec> external_decoders(const Gguf & file) {
         const auto & width = file.tensor(prefix + "conv_in.bias").ne;
         if (width.size() != 1 || (width[0] != 384 && width[0] != 768) ||
             name != "w" + std::to_string(width[0]) + "-" + std::to_string(hz / 1000) + "k")
-            throw std::runtime_error(name + " と幅または周波数が一致しません");
+            throw std::runtime_error(name + " does not match the decoder width or sample rate");
         int64_t c = width[0];
         conv("conv_in", 1024, c, 7);
         for (size_t b = 0; b < rates.size(); b++) {
@@ -81,7 +81,7 @@ std::map<std::string, DecoderSpec> external_decoders(const Gguf & file) {
         snake("out_snake", c);
         conv("conv_out", c, 1, 7);
     }
-    if (result.empty()) throw std::runtime_error("外部デコーダーがありません");
+    if (result.empty()) throw std::runtime_error("--codec-decoders requires at least one decoder in the GGUF");
     return result;
 }
 

@@ -1,4 +1,4 @@
-"""Windows 版の MF の出力と、続きの入力の周波数を照合する。
+"""Check the MF worker's output and continuation input sample rates on Windows.
 
 python -B tests/worker-decoders.py irodori-cpu.exe model.gguf decoders.gguf
 """
@@ -10,7 +10,7 @@ import sys
 
 RATES = {"original": 48000, "w768-48k": 48000, "w384-48k": 48000, "w768-24k": 24000, "w384-24k": 24000}
 DEFAULT = "w384-24k"
-SECONDS = 0.51003  # 48 kHz で奇数標本。フレームの途中で終わる。
+SECONDS = 0.51003  # This gives an odd sample count at 48 kHz and ends partway through a frame.
 
 
 def speak(key, **options):
@@ -65,14 +65,14 @@ def main():
         result, _ = run(cmd + ["--codec-decoder", DEFAULT] + flags, cases, DEFAULT)
         assert result["default"] == audio[DEFAULT]
         assert all(result[name] == audio[name] for name in RATES)
-    # 24 kHz の出力を次の入力に再使用し、出力周波数だけを切り替える。
+    # Reuse the 24 kHz output as history and vary only the output rate.
     follow = []
     for name in ("original", DEFAULT):
         follow.extend(dict(c, id=name) for c in chunks[DEFAULT])
         follow.append(speak(name, original_text="はい。", sample_rate=24000, codec_decoder=name))
     continued, _ = run(cmd, follow, "original")
     assert all(data != audio[name] for name, data in continued.items())
-    print("既定値、リクエスト別の周波数、固定秒数、並列、低メモリー、続きの照合に成功しました。")
+    print("Default decoder, per-request rates, fixed duration, parallel, low-memory and continuation checks passed.")
 
 
 if __name__ == "__main__":

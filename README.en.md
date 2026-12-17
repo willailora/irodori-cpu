@@ -41,6 +41,29 @@ cmake -S . -B build-win -G "Visual Studio 17 2022" -A x64 -DCMAKE_MSVC_RUNTIME_L
 cmake --build build-win --config Release
 ```
 
+### Writing a 24 kHz WAV with a distilled decoder
+
+The MF model and v5-Small can use all four of DeNA's distilled decoders without changing the model file. With a 24 kHz decoder, `say` writes a 24 kHz WAV with no frequencies above 12 kHz.
+
+DeNA distributes the decoders. See [DeNA's repository](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder) for the license. Download the directory containing all four decoder folders and pack them into one small GGUF file:
+
+```powershell
+python -m pip install numpy safetensors
+python tools/convert-codec-decoders.py <downloaded-directory> decoders.gguf
+```
+
+Add `--codec-decoders decoders.gguf` to `say` and choose a decoder by name from the table, for example `--codec-decoder w384-24k`.
+
+We measured synthesis time on an i9-14900K with 32 threads, the MF Q8_0 model, 8 steps and `int8`. Each time is the median of three runs, cycling through the five decoders on a warm `worker`.
+
+| Decoder | Long sentence (20.7 s of audio) | Short sentence (3.8 s of audio) |
+|---|---:|---:|
+| `original` | 2.49 s | 0.68 s |
+| `w768-48k` | 1.91 s | 0.58 s |
+| `w384-48k` | 1.79 s | 0.55 s |
+| `w768-24k` | 1.83 s | 0.57 s |
+| `w384-24k` | 1.72 s | 0.50 s |
+
 ### Speed on an i9-14900K
 
 We compared the previous release `v0.1.1-win.1` (d1805b9) with `v0.1.7-win.1`, which merges upstream 0.1.7, on a Core i9-14900K with v5-Small-MF Q8_0, a voice file, seed 1 and 32 threads on 2026-12-15. Each worker read the short and long texts twice. We timed the second reading of each text and alternated the two builds for three rounds. Times are medians and exclude loading the model and saving the WAV.
