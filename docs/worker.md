@@ -17,6 +17,8 @@
 {"type":"fatal","error":{"code":"unsupported","option":"voice_caption","message":"..."}}
 ```
 
+Windows 版で [外部デコーダー](options.md) を追加した場合、`ready.model.sample_rate` と `info` の `model.sample_rate` は起動時に選んだデコーダーの周波数です。`--codec-decoder w384-24k` なら24000、未指定なら `original` の48000です。リクエストごとに `"codec_decoder":"w768-48k"` などで変更しても、次のリクエストの既定値は変わりません。
+
 ## リクエスト
 
 ```json
@@ -49,7 +51,7 @@
 
 ## 答え
 
-音声は `chunk` の行で送ります。文全体のサンプリングが終わると、codec ができたところから順に、1行に1秒分(48000サンプル)まで入れて送ります。そのため、最初の音声は文全体ができる前に届きます。`pcm` は16ビット符号付き、リトルエンディアン、モノラルのサンプルを base64 にしたもので、サンプリングレートは `ready` の `sample_rate` です。
+音声は `chunk` の行で送ります。文全体のサンプリングが終わると、codec ができたところから順に、1行に1秒分まで入れて送ります。そのため、最初の音声は文全体ができる前に届きます。`pcm` は16ビット符号付き、リトルエンディアン、モノラルのサンプルを base64 にしたもので、サンプリングレートは `ready.model.sample_rate` が既定です。Windows 版では各 `chunk` と合成の `end` の `sample_rate` が、そのリクエストの実際の出力周波数です。並列実行時も `id` ごとに扱います。出力した `chunk` を続きの入力に使うときは、`synthesize` にも前の音声と同じ周波数を指定してください。
 
 ```json
 {"type":"chunk","id":"1","seq":0,"pcm":"..."}

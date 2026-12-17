@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for the Windows 24 kHz decoder support.
 #pragma once
 
 #include <algorithm>
@@ -12,6 +13,9 @@ namespace irodori {
 
 struct CommandLine {
     std::string model, text, out, voice, original_audio;
+#ifdef _WIN32
+    std::string codec_decoders;
+#endif
     std::map<std::string, std::string> voices;
     std::vector<std::pair<std::string, std::string>> flags;
     int threads = 0;

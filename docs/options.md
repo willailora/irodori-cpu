@@ -9,6 +9,7 @@
 |---|---|
 | `--threads N` | 計算に使うスレッドの数。既定は物理コアの数で、cgroup の CPU の割り当て(`cpu.max`)があれば、それを切り上げた数まで。macOS では性能コアの数。Windows では論理 CPU の数。制限が外から見えない環境では、少なくすると速くなる |
 | `--precision P[,部分=P]...` | DiT と codec の行列の積を計算する精度(`f32`、`bf16`、`int8`)。既定は `int8`。部分ごとに別の精度も選べる(下の「精度」を参照) |
+| `--codec-decoders FILE` | Windows 版の `say`、`worker`、`options` で外部デコーダーの GGUF を追加する。使うものは `--codec-decoder 名前` で選ぶ |
 | `--low-memory` | 必要な重みを段階ごとに読み込み、使い終わったら手放す。メモリーは大きく減るが、遅くなる(下の「メモリーを減らす」を参照) |
 | `--parallel N` | `worker` と `serve` で、N 個のリクエストを同時に合成する。スレッドは N 組に等しく分ける。既定は1。重みは共有するので、増えるメモリーは1組あたり200 MiB ほど。コアの多い機械で全体の速さを上げるためのもので、1つのリクエストにかかる時間は延びる |
 | `--add-voice NAME=FILE` | `worker` で使う声を voice file から登録する。何度でも指定できる |
@@ -51,11 +52,21 @@ v5-Small と PDD の2つが受け付けるもの:
 |---|---|
 | `voice_caption` | `voice` が `none` のときに、声を言葉で指定する(例: 「落ち着いた低い声の中年男性」) |
 
-PDD の2つだけが受け付けるもの:
+PDD の2つ、または Windows 版で外部デコーダーを追加したモデルが受け付けるもの
 
 | 名前 | 意味 |
 |---|---|
-| `codec_decoder` | 潜在を音声に戻す decoder。`original`(既定、codec のもの)、`w768-48k`、`w384-48k` のどれか。後の2つは DeNA が蒸留した decoder で、チャンネルが少ないぶん速い。`w768-48k` は `original` と同じように聞こえ、`w384-48k` は少し自然さが落ちる。初めて使うときに重みを並べ直して、そのあとは持ち続ける |
+| `codec_decoder` | 潜在を音声に戻すデコーダー。既定は `original`。PDD は `w768-48k`、`w384-48k` も内蔵する。Windows 版は外部ファイルでこの2種と `w768-24k`、`w384-24k` を追加できる。同名なら内蔵を優先する |
+
+Windows 版では、[DeNA の配布物](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder)の4フォルダーと `LICENSE` があるディレクトリを指定して、次のように変換します。変換には Python、NumPy、safetensors を使います。出力先に既存のファイルがあるときは停止します。
+
+```powershell
+python -B tools/convert-codec-decoders.py models/decoders decoders.gguf
+irodori-cpu options irodori-tts-v5-mf --codec-decoders decoders.gguf
+irodori-cpu worker irodori-tts-v5-mf --steps 8 --precision int8 --codec-decoders decoders.gguf --codec-decoder w384-24k
+```
+
+`say` も同じ指定で、選んだ周波数の WAVE を書きます。24 kHz 版は潜在の1フレームを960標本、48 kHz 版は1920標本に戻します。どちらも毎秒25フレームです。参照音声や続きを話すための音声はモデル側のエンコーダーで処理するため、既存の声のファイルをそのまま使えます。
 
 v5-Small だけが受け付けるもの:
 

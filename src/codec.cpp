@@ -30,17 +30,73 @@ std::vector<std::string> codec_decoders(const Gguf & m) {
     return names;
 }
 
+std::map<std::string, DecoderSpec> external_decoders(const Gguf & file) {
+    if (file.str("general.architecture") != "irodori-tts-codec-decoders" || file.u64("irodori-tts.latent_dim") != 32)
+        throw std::runtime_error("--codec-decoders に対応しない GGUF です");
+    std::map<std::string, DecoderSpec> result;
+    for (const std::string & name : file.strings("irodori-tts.codec.distilled_decoders")) {
+        const std::string prefix = "codec.distilled." + name + ".";
+        const std::string key = "irodori-tts." + prefix;
+        const uint64_t hz = file.u64(key + "sample_rate"), hop = file.u64(key + "hop_length");
+        const auto rates = file.ints(key + "decoder_rates");
+        if ((hz != 24000 && hz != 48000) || hop != hz / 25 ||
+            rates != std::vector<int64_t>{12, 10, hz == 24000 ? 4 : 8, 2})
+            throw std::runtime_error(name + " の周波数、ホップ長または拡大率が不正です");
+        if (name.empty() || name == kOwnDecoder || !result.emplace(name, DecoderSpec{file, (int) hop, (int) hz, rates}).second)
+            throw std::runtime_error("外部デコーダー名が不正または重複しています " + name);
+
+        // ヘッダーだけで全層の接続を検査する。幅の違う残差や Snake をカーネルへ渡さない。
+        const auto check = [&](const std::string & layer, std::vector<int64_t> shape) {
+            const Tensor & t = file.tensor(prefix + layer);
+            if (t.type != DType::F32 || t.ne != shape) throw std::runtime_error(t.name + " の型または形が不正です");
+        };
+        const auto conv = [&](const std::string & layer, int64_t in, int64_t out, int64_t k) {
+            check(layer + ".weight", {in, out, k});
+            check(layer + ".bias", {out});
+        };
+        const auto snake = [&](const std::string & layer, int64_t c) {
+            check(layer + ".alpha", {c});
+            check(layer + ".inv_alpha", {c});
+        };
+        conv("in_proj", 32, 1024, 1);
+        const auto & width = file.tensor(prefix + "conv_in.bias").ne;
+        if (width.size() != 1 || (width[0] != 384 && width[0] != 768) ||
+            name != "w" + std::to_string(width[0]) + "-" + std::to_string(hz / 1000) + "k")
+            throw std::runtime_error(name + " と幅または周波数が一致しません");
+        int64_t c = width[0];
+        conv("conv_in", 1024, c, 7);
+        for (size_t b = 0; b < rates.size(); b++) {
+            const std::string blk = "blk." + std::to_string(b);
+            snake(blk + ".snake", c);
+            conv(blk + ".up", c, c / 2, rates[b] * 2);
+            c /= 2;
+            for (int j = 0; j < kResidualUnits; j++) {
+                const std::string res = blk + ".res." + std::to_string(j);
+                snake(res + ".snake1", c);
+                conv(res + ".conv1", c, c, 7);
+                snake(res + ".snake2", c);
+                conv(res + ".conv2", c, c, 1);
+            }
+        }
+        snake("out_snake", c);
+        conv("conv_out", c, 1, 7);
+    }
+    if (result.empty()) throw std::runtime_error("外部デコーダーがありません");
+    return result;
+}
+
 Codec::Codec(const Codec & other)
     : m_(other.m_), k_(other.k_), prefix_(other.prefix_), latent_dim_(other.latent_dim_), hop_(other.hop_),
       sample_rate_(other.sample_rate_), reach_(other.reach_), rates_(other.rates_), split_block_(other.split_block_), halo_in_(other.halo_in_),
       weights_(other.weights_) {}
 
 Codec::Codec(const Gguf & model, const Kernels & kernels, const std::string & decoder)
-    : m_(model), k_(kernels), prefix_(decoder == kOwnDecoder ? "codec.dec." : "codec.distilled." + decoder + ".") {
-    latent_dim_ = (int) m_.u64("irodori-tts.latent_dim");
-    hop_ = (int) m_.u64("irodori-tts.codec.hop_length");
-    sample_rate_ = (int) m_.u64("speech.sample_rate");
-    rates_ = m_.ints("irodori-tts.codec.decoder_rates");
+    : Codec(DecoderSpec{model, (int) model.u64("irodori-tts.codec.hop_length"), (int) model.u64("speech.sample_rate"),
+                        model.ints("irodori-tts.codec.decoder_rates")}, kernels, decoder) {}
+
+Codec::Codec(const DecoderSpec & spec, const Kernels & kernels, const std::string & decoder)
+    : m_(spec.file), k_(kernels), prefix_(decoder == kOwnDecoder ? "codec.dec." : "codec.distilled." + decoder + "."),
+      latent_dim_((int) m_.u64("irodori-tts.latent_dim")), hop_(spec.hop), sample_rate_(spec.sample_rate), rates_(spec.rates) {
     int64_t product = 1;
     for (int64_t r : rates_) {
         if (r % 2 != 0) throw std::runtime_error("the decoder's rates must be even, as its transposed convolutions pad by half");

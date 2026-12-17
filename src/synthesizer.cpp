@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for the Windows 24 kHz decoder support.
 #include "synthesizer.h"
 
 #include <algorithm>
@@ -75,10 +76,19 @@ void Synthesizer::ConditionCache::put(const std::string & key, CachedCondition v
     entries[key] = std::move(value);
 }
 
-Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Precisions & p, bool low_memory)
+Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Precisions & p, bool low_memory, const Gguf * decoders)
     : m_(model), k_(kernels), dit_k_(kernels_at(kernels, p.dit, p.attention)), codec_k_(kernels_at(kernels, p.codec)),
       low_memory_(low_memory), text_(model, kernels, low_memory) {
     decoders_ = codec_decoders(m_);
+    if (decoders) {
+        if (m_.u64("irodori-tts.latent_dim") != 32 || m_.u64("speech.sample_rate") != 48000 ||
+            m_.u64("irodori-tts.codec.hop_length") != 1920)
+            throw std::runtime_error("外部デコーダーには毎秒 25 フレームの v5 モデルが必要です");
+        external_ = external_decoders(*decoders);
+        // 同名のものはモデル内蔵を優先し、PDD の選択肢と結果を保つ。
+        for (const auto & name : decoders_) external_.erase(name);
+        for (const auto & entry : external_) decoders_.push_back(entry.first);
+    }
     sampler_config_ = read_sampler_config(m_);
     length_limits_ = read_length_limits(m_);
     sample_rate_ = (int) m_.u64("speech.sample_rate");
@@ -109,13 +119,14 @@ Synthesizer::Synthesizer(const Gguf & model, const Kernels & kernels, const Prec
         duration_.emplace(model, kernels);
         dit_.emplace(model, dit_k_);
         sampler_.emplace(*dit_, model);
-        codec_.emplace(model, codec_k_);
+        if (!decoders) codec_.emplace(model, codec_k_);
     }
 }
 
 Synthesizer::Synthesizer(const Synthesizer & base)
     : m_(base.m_), k_(base.k_), dit_k_(base.dit_k_), codec_k_(base.codec_k_), low_memory_(base.low_memory_), text_(base.text_),
       duration_(base.duration_), dit_(base.dit_), codec_(base.codec_), decoders_(base.decoders_),
+      external_(base.external_), distilled_(base.distilled_),
       sampler_config_(base.sampler_config_), length_limits_(base.length_limits_), sample_rate_(base.sample_rate_),
       codec_hop_(base.codec_hop_), tail_(base.tail_),
       caption_prefix_(base.caption_prefix_), style_prefix_(base.style_prefix_), caption_max_tokens_(base.caption_max_tokens_),
@@ -160,6 +171,8 @@ Voice Synthesizer::load_voice(const std::string & path) const {
 }
 
 Codec & Synthesizer::codec(const std::string & name) {
+    if (const auto it = external_.find(name); it != external_.end())
+        return distilled_.try_emplace(name, it->second, codec_k_, name).first->second;
     if (name != kOwnDecoder) return distilled_.try_emplace(name, m_, codec_k_, name).first->second;
     if (!codec_) codec_.emplace(m_, codec_k_);
     return *codec_;
@@ -392,6 +405,8 @@ Synthesizer::Result Synthesizer::synthesize(const Request & r, const Voice & voi
     t0 = std::chrono::steady_clock::now();
     scope.emplace(out.stages, Stage::Codec);
     Codec & codec = this->codec(r.decoder);
+    // 予測と切り詰めはモデルの標本数。固定秒数の端数も含め、出力の標本数に一度だけ換算する。
+    if (codec.hop() != codec_hop_) samples = std::max<int64_t>(1, samples * codec.hop() / codec_hop_);
     // The samples before the cut depend on no frame beyond the codec's reach past it, so the rest is not decoded.
     const int decoded = std::min(length.frames, (int) ((samples + codec.hop() - 1) / codec.hop()) + codec.reach());
     x.resize((size_t) decoded * latent_dim_);

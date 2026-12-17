@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for the Windows 24 kHz decoder support.
 #pragma once
 
 #include <functional>
@@ -18,13 +19,20 @@ inline constexpr char kOwnDecoder[] = "original";
 /** The decoders the file holds: the codec's own, then the distilled ones, of which an older file holds none. */
 std::vector<std::string> codec_decoders(const Gguf & model);
 
-/**
- * A decoder of Semantic-DACVAE-Japanese-32dim: a latent of 25 frames a second to 48 kHz samples. The distilled ones
- * have the layers and the rates of the codec's own with fewer channels.
- */
+// 外部 GGUF の各デコーダー。重みのページは選択時に初めて読む。
+struct DecoderSpec {
+    const Gguf & file;
+    int hop, sample_rate;
+    std::vector<int64_t> rates;
+};
+
+std::map<std::string, DecoderSpec> external_decoders(const Gguf & file);
+
+/** 毎秒 25 フレームの潜在を、選んだデコーダーの周波数で音声に戻す。 */
 class Codec {
 public:
     Codec(const Gguf & model, const Kernels & kernels, const std::string & decoder = kOwnDecoder);
+    Codec(const DecoderSpec & spec, const Kernels & kernels, const std::string & decoder);
     Codec(const Codec & other);
 
     /** Called with each stage's output, [T, C] time-major, for checks. */

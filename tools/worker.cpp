@@ -1,6 +1,7 @@
+// Modified in 2026 by willailora for the Windows 24 kHz decoder support.
 // The worker reads JSON Lines on stdin and answers on stdout as speech.cpp's `speech worker` does for synthesis: a
 // `ready` line, then for each {"type":"synthesize","id","text","voice",...options} its `chunk` lines (base64 of 16-bit
-// little-endian mono samples at the model's rate) and one `end` or `error`. A continuation is the `chunk` lines of the
+// little-endian mono samples at the selected decoder's rate) and one `end` or `error`. A continuation is the `chunk` lines of the
 // speech it follows ({"type":"chunk","id","seq":0,1,...,"pcm"}), which may interleave with other requests' lines, then
 // its synthesize with their "sample_rate" and the speech's words as original_text. With --parallel N, N lanes speak
 // the requests and answer as each ends.
@@ -48,8 +49,6 @@ void write_line(const std::string & line) {
 
 namespace {
 
-constexpr size_t kChunkSamples = 48000;
-
 std::vector<int16_t> pcm16(const float * samples, size_t n) {
     std::vector<int16_t> out(n);
     for (size_t i = 0; i < n; i++) out[i] = irodori::pcm16(samples[i]);
@@ -84,23 +83,30 @@ struct Job {
 void speak(Synthesizer & synth, const Job & job) {
     try {
         // The audio goes out as the codec decodes it, a second at most to a line.
+        const Request & r = job.request;
+#ifdef _WIN32
+        const size_t rate = (size_t) synth.sample_rate(r.decoder);
+        const std::string frequency = ",\"sample_rate\":" + std::to_string(rate);
+#else
+        constexpr size_t rate = 48000;
+        const std::string frequency;
+#endif
         size_t seq = 0, sent = 0;
         const auto send = [&](const float * samples, int64_t n) {
-            for (int64_t at = 0; at < n; at += (int64_t) kChunkSamples) {
-                const size_t m = std::min(kChunkSamples, (size_t) (n - at));
+            for (int64_t at = 0; at < n; at += (int64_t) rate) {
+                const size_t m = std::min(rate, (size_t) (n - at));
                 const std::vector<int16_t> pcm = pcm16(samples + at, m);
-                write_line("{\"type\":\"chunk\",\"id\":" + json_string(job.id) + ",\"seq\":" + std::to_string(seq++) + ",\"pcm\":\"" +
+                write_line("{\"type\":\"chunk\",\"id\":" + json_string(job.id) + ",\"seq\":" + std::to_string(seq++) + frequency + ",\"pcm\":\"" +
                     base64(reinterpret_cast<const uint8_t *>(pcm.data()), m * 2) + "\"}");
                 sent += m;
             }
         };
-        const Request & r = job.request;
         const Spoken spoken = speak_text(synth, r, r.text, *job.voice, job.voice_none, Split::Refused, send);
         const Synthesizer::Result & result = spoken.totals;
         char times[160];
         std::snprintf(times, sizeof times, ",\"frames\":%d,\"text_seconds\":%.3f,\"sampling_seconds\":%.3f,\"codec_seconds\":%.3f", result.frames,
                       result.text_seconds, result.sampling_seconds, result.codec_seconds);
-        write_line("{\"type\":\"end\",\"id\":" + json_string(job.id) + ",\"seed\":" + std::to_string(r.seed) + ",\"samples\":" + std::to_string(sent) +
+        write_line("{\"type\":\"end\",\"id\":" + json_string(job.id) + ",\"seed\":" + std::to_string(r.seed) + ",\"samples\":" + std::to_string(sent) + frequency +
             ",\"stop\":\"complete\"" + times + stages_json(result.stages) + "}");
     } catch (const RequestError & e) {
         write_line(error_line(job.id, e.code, e.option, e.what()));
@@ -169,6 +175,9 @@ private:
 /** The chunks of a request that has not had its synthesize, the speech it continues. */
 struct Collecting {
     int64_t next_seq = 0;
+#ifdef _WIN32
+    int sample_rate = 0;  // 出力の chunk をそのまま次の入力にした場合
+#endif
     std::vector<int16_t> pcm;
 };
 
@@ -193,6 +202,15 @@ std::string excerpt(const JsonScalar & v) {
 /** Adds a chunk's audio to `c`, as speech.cpp's worker reads one, or throws RequestError naming the member at fault. */
 void read_chunk(const std::map<std::string, JsonScalar> & message, Collecting & c) {
     for (const auto & [key, value] : message) {
+#ifdef _WIN32
+        if (key == "sample_rate") {
+            const auto rate = whole_number(value, 1);
+            if (!rate || (c.sample_rate && c.sample_rate != *rate))
+                throw RequestError("invalid_argument", "前の音声の sample_rate を統一してください", key);
+            c.sample_rate = (int) *rate;
+            continue;
+        }
+#endif
         if (key != "type" && key != "id" && key != "seq" && key != "pcm") {
             throw RequestError("invalid_argument", "chunk has no member \"" + key + "\"; its members are type, id, seq and pcm", key);
         }
@@ -231,6 +249,13 @@ void read_chunk(const std::map<std::string, JsonScalar> & message, Collecting & 
 
 int worker(const CommandLine & o, Synthesizer & synth, const Options & options, const Gguf & model) {
     const Values defaults = flag_values(o, options, true);
+    int default_rate = synth.sample_rate();
+#ifdef _WIN32
+    const auto it_decoder = defaults.find("codec_decoder");
+    const std::string decoder = it_decoder == defaults.end() ? kOwnDecoder : std::get<std::string>(it_decoder->second);
+    if (!o.codec_decoders.empty()) synth.prepare_decoder(decoder);
+    default_rate = synth.sample_rate(decoder);
+#endif
     std::map<std::string, Voice> voices;
     voices["none"] = Voice{};
     for (const auto & [name, path] : o.voices) voices[name] = synth.load_voice(path);
@@ -238,7 +263,7 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
     std::string names;
     for (const auto & [name, voice] : voices) names += (names.empty() ? "" : ",") + json_string(name);
     const std::string information = ",\"defaults\":" + values_json(defaults) + ",\"model\":{\"name\":" + json_string(info_name(model, synth)) +
-                                    ",\"sample_rate\":" + std::to_string(synth.sample_rate()) + ",\"voices\":[" + names + "],\"low_memory\":" +
+                                    ",\"sample_rate\":" + std::to_string(default_rate) + ",\"voices\":[" + names + "],\"low_memory\":" +
                                     (synth.low_memory() ? "true" : "false") + ",\"precision\":" + json_string(precisions_name(o.precision)) +
                                     ",\"parallel\":" + std::to_string(o.parallel) + ",\"options\":" + options.json() + "}";
     // With --parallel 1 the reading thread speaks each request itself, as before there were lanes.
@@ -326,6 +351,10 @@ int worker(const CommandLine & o, Synthesizer & synth, const Options & options, 
                 const std::optional<int64_t> n = whole_number(*rate, 1);
                 if (!n) throw RequestError("invalid_argument", "\"sample_rate\" is " + excerpt(*rate) + "; give the rate of the chunks' audio in Hz as a whole number from 1", "sample_rate");
                 sample_rate = (int) *n;
+#ifdef _WIN32
+                if (chunks->sample_rate && chunks->sample_rate != sample_rate)
+                    throw RequestError("invalid_argument", "chunk と synthesize で前の音声の周波数が異なります", "sample_rate");
+#endif
             } else if (chunks) {
                 throw RequestError("invalid_argument", "the message has no \"sample_rate\", the rate of the chunks' audio in Hz", "sample_rate");
             }

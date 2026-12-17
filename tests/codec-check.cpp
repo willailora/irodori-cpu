@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for the Windows 24 kHz decoder support.
 // Checks the codec decoder against the official implementation on dumps of speech.cpp's
 // reference/irodori-tts-v5/dump.py: the final latent (dit_x's last step) in, or for a continuation what the official
 // decoded (decode_latent: the last second of its history, then the latent), each stage whose dump is there and the
@@ -6,6 +7,7 @@
 // the plain kernels, IRODORI_PRECISION=bf16 or int8 that precision.
 //
 // usage: codec-check <model.gguf> <dump dir>...
+// Windows: codec-check <model.gguf> --codec-decoders <decoders.gguf> [--threads N] <dump dir>...
 
 #include <chrono>
 #include <cmath>
@@ -26,7 +28,7 @@ using namespace irodori;
 namespace {
 
 struct Diff {
-    double snr_db, max_abs;
+    double snr_db, max_abs, signal, noise;
 };
 
 // `ours` is [T, C] time-major and `official` [C, T], as the dumps hold the stages, or both are flat when c is 1.
@@ -41,7 +43,7 @@ Diff compare(const std::vector<float> & ours, const std::vector<float> & officia
             max_abs = std::max(max_abs, std::fabs(e));
         }
     }
-    return {noise == 0 ? INFINITY : 10 * std::log10(signal / noise), max_abs};
+    return {noise == 0 ? INFINITY : 10 * std::log10(signal / noise), max_abs, signal, noise};
 }
 
 double seconds_since(std::chrono::steady_clock::time_point t0) {
@@ -115,6 +117,40 @@ bool check(const Codec & codec, const std::vector<float> & latent, const std::st
     return ok;
 }
 
+#ifdef _WIN32
+// 外部デコーダーだけの照合。各ディレクトリに dit_x.npy と decoder-<名前>/wav.npy を置く。
+bool check_external(const Gguf & file, const Kernels & kernels, double bound, int count, char ** dirs) {
+    if (!count) throw std::runtime_error("比較用のディレクトリを指定してください");
+    bool ok = true;
+    for (const auto & [name, spec] : external_decoders(file)) {
+        Codec codec(spec, kernels, name);
+        double signal = 0, noise = 0, worst = INFINITY;
+        for (int i = 0; i < count; i++) {
+            const std::string dir = dirs[i];
+            const Npy x = read_npy(dir + "/dit_x.npy");
+            if (x.shape.size() != 3 || x.shape[0] != 1 || x.shape[1] < 1 || x.shape[2] != codec.latent_dim())
+                throw std::runtime_error(dir + " の潜在は [1, フレーム, 32] が必要です");
+            std::vector<float> emitted;
+            const auto samples = codec.decode(x.data, nullptr, [&](const float * p, int64_t n) {
+                emitted.insert(emitted.end(), p, p + n);
+            });
+            if (emitted != samples || (int64_t) samples.size() != x.shape[1] * codec.hop())
+                throw std::runtime_error(dir + " の区間出力または標本数が合いません");
+            const Diff d = compare(samples, read_npy(dir + "/decoder-" + name + "/wav.npy").data, (int64_t) samples.size(), 1);
+            std::printf("%s %s %.4f dB\n", name.c_str(), dirs[i], d.snr_db);
+            ok = ok && d.snr_db > bound;
+            signal += d.signal;
+            noise += d.noise;
+            worst = std::min(worst, d.snr_db);
+        }
+        std::printf("%s %d Hz  SNR %.4f dB  min %.4f dB  n=%d\n", name.c_str(), codec.sample_rate(),
+                    10 * std::log10(signal / noise), worst, count);
+        std::fflush(stdout);
+    }
+    return ok;
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char ** argv) {
@@ -123,10 +159,25 @@ int main(int argc, char ** argv) {
         return 2;
     }
     try {
+#ifdef _WIN32
+        int first = 4;
+        const bool external = argc >= 4 && std::string(argv[2]) == "--codec-decoders";
+        if (external && argc >= 6 && std::string(argv[first]) == "--threads") {
+            set_threads(std::stoi(argv[first + 1]));
+            first += 2;
+        }
+#endif
         const char * why = nullptr;
         const Kernels kernels = kernels_from_env(&why);
         std::printf("kernels: %s (%s), %s, %d threads\n", kernels.name, why, precision_name(kernels.precision), threads());
         const Gguf model(argv[1]);
+#ifdef _WIN32
+        if (external) {
+            const bool ok = check_external(Gguf(argv[3]), kernels, bounds_for(kernels.precision, model).distilled, argc - first, argv + first);
+            std::printf(ok ? "ok\n" : "FAILED\n");
+            return ok ? 0 : 1;
+        }
+#endif
         const std::vector<std::string> decoders = codec_decoders(model);
         std::map<std::string, Codec> codecs;
         auto codec = [&](const std::string & name) -> const Codec & {

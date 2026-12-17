@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for the Windows 24 kHz decoder support.
 // The commands worker, say and serve.
 //
 //   irodori-cpu worker MODEL [--add-voice NAME=FILE]... [--low-memory] [--threads N] [--precision P[,PART=P]...] [request options]
@@ -87,6 +88,11 @@ CommandLine parse(int argc, char ** argv) {
             const size_t eq = v.find('=');
             if (eq == std::string::npos || eq == 0) throw std::runtime_error("--add-voice takes NAME=FILE");
             o.voices[v.substr(0, eq)] = v.substr(eq + 1);
+#ifdef _WIN32
+        } else if (!server && a == "--codec-decoders") {
+            o.codec_decoders = value();
+            if (o.codec_decoders.empty()) throw std::runtime_error("--codec-decoders に GGUF を指定してください");
+#endif
         } else if (a == "--low-memory") {
             if (has_inline) throw std::runtime_error("--low-memory takes no value");
             o.low_memory = true;
@@ -150,6 +156,9 @@ std::string command_line_json() {
            "{\"name\":\"precision\",\"type\":\"string\",\"default\":" + json_string(precisions_name(run)) + ",\"choices\":" + all +
            ",\"parts\":[" + part("dit", run.dit, all) + "," + part("codec", run.codec, all) + "," +
            part("attention", run.attention, "[\"f32\",\"bf16\"]") + "]}," +
+#ifdef _WIN32
+           "{\"name\":\"codec_decoders\",\"type\":\"string\"},"
+#endif
            "{\"name\":\"low_memory\",\"type\":\"bool\",\"default\":false},{\"name\":\"add_voice\",\"type\":\"string\"}]";
 }
 
@@ -186,6 +195,9 @@ int options_command(const CommandLine & o, const Options & options, const std::s
     std::printf("and these on the command line:\n"
                 "  --threads N                %d (%s)\n"
                 "  --precision P[,PART=P]...  %s; P is f32, bf16 or int8, a PART dit, codec or attention (f32 or bf16)\n"
+#ifdef _WIN32
+                "  --codec-decoders FILE      外部デコーダーの GGUF。--codec-decoder で選択\n"
+#endif
                 "  --low-memory               builds each stage when it runs and frees it after\n"
                 "  --add-voice NAME=FILE      a voice file the worker and serve take by NAME\n",
                 threads(), threads_reason().c_str(), precisions_name(run).c_str());
@@ -209,8 +221,9 @@ int say_command(const CommandLine & o, Synthesizer & synth, const Options & opti
     const Spoken spoken = speak_text(synth, r, o.text, voice, none, Split::Refused,
                                      [&](const float * s, int64_t n) { samples.insert(samples.end(), s, s + n); });
     const Synthesizer::Result & result = spoken.totals;
-    write_wav(o.out, samples, synth.sample_rate());
-    const double seconds = (double) samples.size() / synth.sample_rate();
+    const int rate = synth.sample_rate(r.decoder);
+    write_wav(o.out, samples, rate);
+    const double seconds = (double) samples.size() / rate;
     const double total = result.text_seconds + result.sampling_seconds + result.codec_seconds;
     // The text's seconds are all before the sampling, of which a continuation's audio takes its own.
     const double history = result.stages.seconds[(int) Stage::History];
@@ -240,13 +253,14 @@ int serve(int argc, char ** argv) {
         }
         if (command == "serve") return run_server(o, kernels);
         const Gguf model(model_file(o.model));
-        if (command == "options") {
-            // A low-memory synthesizer packs nothing; the options need only the file's keys.
-            const Synthesizer synth(model, kernels, o.precision, true);
-            return options_command(o, Options(model, synth), info_name(model, synth));
-        }
-        Synthesizer synth(model, kernels, o.precision, o.low_memory);
+        std::unique_ptr<Gguf> decoders;
+#ifdef _WIN32
+        if (!o.codec_decoders.empty()) decoders = std::make_unique<Gguf>(o.codec_decoders);
+#endif
+        // A low-memory synthesizer packs nothing; the options need only the file's keys.
+        Synthesizer synth(model, kernels, o.precision, o.low_memory || command == "options", decoders.get());
         const Options options(model, synth);
+        if (command == "options") return options_command(o, options, info_name(model, synth));
         return command == "worker" ? worker(o, synth, options, model) : say_command(o, synth, options);
     } catch (const std::exception & e) {
         const RequestError * request = dynamic_cast<const RequestError *>(&e);

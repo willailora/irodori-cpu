@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for the Windows 24 kHz decoder support.
 // The checks of the codec's kernels for kernels-check: the residual units, direct and through the DFT, the upsampling by
 // F(3, 2) and the single-channel conv_out, at the widths of the codec's own decoder and of the distilled ones, whose last
 // blocks have 48 and 24 channels.
@@ -155,7 +156,7 @@ bool check_upsample(const Kernels & fast, const Kernels & plain, Precision p) {
     const double plain_bound = f == Format::Int8 ? INFINITY : 100, direct_bound = f == Format::Int8 ? 30 : f == Format::BF16 ? 35 : 100;
     // Those of the distilled decoders' last three blocks, and 70 to 24, no width of a block.
     for (auto [in, out, stride] : {std::tuple<int64_t, int64_t, int64_t>{96, 48, 10}, {70, 24, 2}, {192, 96, 10}, {192, 96, 8}, {96, 48, 8},
-                                   {96, 48, 2}, {48, 24, 2}}) {
+                                   {96, 48, 2}, {48, 24, 2}, {192, 96, 4}, {96, 48, 4}}) {
         const Weight w = weight(DType::F32, in, out, 2 * stride, g);
         const std::vector<std::vector<float>> products = upsample::weights(w.source);
         std::vector<Packed> fw(upsample::kProducts), pw(upsample::kProducts);

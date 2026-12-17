@@ -1,4 +1,6 @@
+# Modified in 2026 by willailora for the Windows 24 kHz build.
 /build/
+/build-24k/
 /results/
 *.gguf
 *.wav

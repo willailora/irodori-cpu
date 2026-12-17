@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for the Windows 24 kHz decoder support.
 #pragma once
 
 #include <cstdint>
@@ -76,14 +77,15 @@ struct Request {
 void configure_low_memory_allocator();
 
 /**
- * Irodori-TTS v5-Small and its distillations from a text to its 48 kHz samples, in one pass: the text, caption and style
+ * Irodori-TTS v5-Small and its distillations from a text to its samples, in one pass: the text, caption and style
  * conditions, the predicted or fixed length, a continuation's preceding speech, the sampler, the tail cut and the codec,
  * which decodes only up to its reach past the cut.
  */
 class Synthesizer {
 public:
     /** `kernels` the set, run f32 by the encoders and the duration predictor; the DiT and the codec at `p`. */
-    Synthesizer(const Gguf & model, const Kernels & kernels, const Precisions & p, bool low_memory = false);
+    Synthesizer(const Gguf & model, const Kernels & kernels, const Precisions & p, bool low_memory = false,
+                const Gguf * decoders = nullptr);
 
     /**
      * A synthesizer that multiplies `base`'s packed weights and keeps its own buffers, caches and speaker encoder, so
@@ -130,7 +132,15 @@ public:
     const std::vector<std::string> & decoders() const { return decoders_; }
 
     bool low_memory() const { return low_memory_; }
+    // エンコーダーと長さ予測は常にモデル側の周波数を使う。
     int sample_rate() const { return sample_rate_; }
+    int sample_rate(const std::string & decoder) const {
+        const auto it = external_.find(decoder);
+        return it == external_.end() ? sample_rate_ : it->second.sample_rate;
+    }
+    void prepare_decoder(const std::string & name) {
+        if (!low_memory_) codec(name);
+    }
     bool guided() const { return sampler_config_.flow == Flow::Rf; }
     bool fixed_steps() const { return sampler_config_.flow == Flow::Pdd; }
     bool has_caption() const { return text_.has(Condition::Caption); }
@@ -174,6 +184,7 @@ private:
     std::optional<Sampler> sampler_;
     std::optional<Codec> codec_;
     std::vector<std::string> decoders_;
+    std::map<std::string, DecoderSpec> external_;
     std::map<std::string, Codec> distilled_;  // those asked for so far, each lane's its own
     SamplerConfig sampler_config_;
     LengthLimits length_limits_;

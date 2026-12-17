@@ -1,3 +1,4 @@
+// Modified in 2026 by willailora for the Windows 24 kHz decoder support.
 #include "speaking.h"
 
 #include <cmath>
@@ -137,7 +138,7 @@ private:
     }
 
     void silence(double seconds) {
-        const std::vector<float> zeros((size_t) std::lround(seconds * synth_.sample_rate()), 0.0f);
+        const std::vector<float> zeros((size_t) std::lround(seconds * synth_.sample_rate(base_.decoder)), 0.0f);
         pass(zeros.data(), (int64_t) zeros.size());
     }
 
