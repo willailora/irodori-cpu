@@ -1,6 +1,5 @@
-// Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md.
-// The x86 kernels with AVX-512F, BW and VL, and BF16 and VNNI for those precisions: the set both of Muse's hosts (Zen 5
-// and Cooper Lake) have. The matrix products are in avx512-products.cpp; here the element-wise work and the attention.
+// Element-wise work and float32 attention for the AVX-512 family. Each set binds a pair of matrix products
+// and a BF16 attention kernel to the common operations.
 
 #include <immintrin.h>
 
@@ -9,14 +8,8 @@
 #include <stdexcept>
 #include <type_traits>
 
-#include "avx512.h"
+#include "avx512-attention.h"
 #include "parallel.h"
-
-#if defined(__clang__)
-#define UNROLL _Pragma("unroll")
-#else
-#define UNROLL _Pragma("GCC unroll 16")
-#endif
 
 namespace irodori {
 
@@ -25,23 +18,8 @@ namespace {
 using avx512::lanes;
 using avx512::rms_scale;
 
-constexpr int64_t kChunk = 96;
-
-// e^x to within a few ulp: 2^n times e^r for r = x - n ln 2 in two parts, by the polynomial of Cephes's expf.
-__m512 exp_ps(__m512 x) {
-    x = _mm512_min_ps(_mm512_max_ps(x, _mm512_set1_ps(-87.3f)), _mm512_set1_ps(88.7f));
-    const __m512 n = _mm512_roundscale_ps(_mm512_mul_ps(x, _mm512_set1_ps(1.44269504088896341f)),
-                                          _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    __m512 r = _mm512_fnmadd_ps(n, _mm512_set1_ps(0.693359375f), x);
-    r = _mm512_fnmadd_ps(n, _mm512_set1_ps(-2.12194440e-4f), r);
-    __m512 p = _mm512_fmadd_ps(_mm512_set1_ps(1.9875691500e-4f), r, _mm512_set1_ps(1.3981999507e-3f));
-    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(8.3334519073e-3f));
-    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(4.1665795894e-2f));
-    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(1.6666665459e-1f));
-    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(5.0000001201e-1f));
-    p = _mm512_fmadd_ps(p, _mm512_mul_ps(r, r), _mm512_add_ps(r, _mm512_set1_ps(1.0f)));
-    return _mm512_scalef_ps(p, n);
-}
+using avx512::exp_ps;
+using avx512::transpose16x16;
 
 __m512 sigmoid_ps(__m512 x) {
     const __m512 one = _mm512_set1_ps(1.0f);
@@ -173,39 +151,6 @@ void weigh_values(const float * const * s, int64_t nr, const float * v, int64_t 
     }
 }
 
-/** Transpose a 16x16 float block in AVX-512 registers, optionally multiplying every element by `scale`. */
-template <bool Scaled>
-inline void transpose16x16(const float * src, int64_t src_stride, float * dst, int64_t dst_stride, __m512 scale) {
-    __m512 r[16], t[16], u[16], v[16];
-    UNROLL for (int i = 0; i < 16; i++) {
-        __m512 row = _mm512_loadu_ps(src + i * src_stride);
-        if constexpr (Scaled) row = _mm512_mul_ps(row, scale);
-        r[i] = row;
-    }
-    UNROLL for (int i = 0; i < 16; i += 2) {
-        t[i] = _mm512_unpacklo_ps(r[i], r[i + 1]);
-        t[i + 1] = _mm512_unpackhi_ps(r[i], r[i + 1]);
-    }
-    UNROLL for (int g = 0; g < 16; g += 4) {
-        UNROLL for (int j = 0; j < 2; j++) {
-            u[g + 2 * j] = _mm512_castpd_ps(_mm512_unpacklo_pd(_mm512_castps_pd(t[g + j]), _mm512_castps_pd(t[g + j + 2])));
-            u[g + 2 * j + 1] = _mm512_castpd_ps(_mm512_unpackhi_pd(_mm512_castps_pd(t[g + j]), _mm512_castps_pd(t[g + j + 2])));
-        }
-    }
-    UNROLL for (int p : {0, 8}) {
-        UNROLL for (int q = 0; q < 4; q++) {
-            v[p + q] = _mm512_shuffle_f32x4(u[p + q], u[p + 4 + q], 0x88);
-            v[p + 4 + q] = _mm512_shuffle_f32x4(u[p + q], u[p + 4 + q], 0xdd);
-        }
-    }
-    UNROLL for (int q = 0; q < 4; q++) {
-        _mm512_storeu_ps(dst + (0 + q) * dst_stride, _mm512_shuffle_f32x4(v[0 + q], v[8 + q], 0x88));
-        _mm512_storeu_ps(dst + (8 + q) * dst_stride, _mm512_shuffle_f32x4(v[0 + q], v[8 + q], 0xdd));
-        _mm512_storeu_ps(dst + (4 + q) * dst_stride, _mm512_shuffle_f32x4(v[4 + q], v[12 + q], 0x88));
-        _mm512_storeu_ps(dst + (12 + q) * dst_stride, _mm512_shuffle_f32x4(v[4 + q], v[12 + q], 0xdd));
-    }
-}
-
 void pack_head_kv(const KvSegment * segs, int n_segs, int64_t width, int64_t h, int64_t head_dim, float * kt, float * vh) {
     constexpr int64_t kKeys = 32;
     auto pack_scalar = [&](const KvSegment & seg, int64_t j, int64_t dst_j, bool scaled, __m512 sc) {
@@ -323,6 +268,8 @@ void score_and_weigh(const float * q, int64_t r0, int64_t nr, int64_t width, int
     }
 }
 
+thread_local std::vector<float> t_attn_kt, t_attn_vh, t_attn_s;
+
 // Each head's keys are transposed in blocks of 32 via 16x16 AVX-512 transposes directly from the input segments.
 // A query broadcast feeds two vectors of scores and 12 queries share each pair of key vectors.
 void attention(const float * q, int64_t n_q, const KvSegment * segs, int n_segs, int64_t heads,
@@ -333,7 +280,7 @@ void attention(const float * q, int64_t n_q, const KvSegment * segs, int n_segs,
     constexpr int64_t kQ = 12, kKeys = 32;
     const int64_t width = heads * head_dim, padded = (n_kv + kKeys - 1) / kKeys * kKeys;
     parallel_for(heads, [&](int64_t h) {
-        thread_local std::vector<float> kt, vh, s;
+        auto & kt = t_attn_kt, & vh = t_attn_vh, & s = t_attn_s;
         kt.resize((size_t) (head_dim * padded));
         vh.resize((size_t) (n_kv * head_dim));
         s.resize((size_t) (kQ * padded));
@@ -342,6 +289,18 @@ void attention(const float * q, int64_t n_q, const KvSegment * segs, int n_segs,
             score_and_weigh(q, r0, std::min(kQ, n_q - r0), width, h, head_dim, scale, kt.data(), vh.data(), n_kv, padded, s.data(), y);
         }
     });
+}
+
+void release_scratch() {
+    std::vector<float>().swap(t_attn_kt);
+    std::vector<float>().swap(t_attn_vh);
+    std::vector<float>().swap(t_attn_s);
+    avx512::release_bf16_attention();
+    avx512::release_products_scratch();
+    avx512::release_codec_scratch();
+    avx512::release_upsample_scratch();
+    avx512::release_spectral_scratch();
+    avx512::release_pack_scratch();
 }
 
 }  // namespace
@@ -376,11 +335,50 @@ void rms_norm_modulate(const float * x, int64_t rows, int64_t dim, float eps, co
 
 }  // namespace avx512
 
+namespace {
+
+using namespace avx512;
+
+template <const Products & P, auto Method, class Result, class... Args>
+Result bind(Args... args) {
+    return (P.*Method)(args...);
+}
+
+template <const Products & P>
+Kernels family(const char * name, decltype(Kernels::attention_bf16) bf16) {
+    return {name, Precision::F32, P.int8_cols == kCols ? pack_amx : pack,
+            bind<P, &Products::conv1d>, bind<P, &Products::conv1d_spectral>,
+            bind<P, &Products::linear_group>, bind<P, &Products::conv_transpose>, snake,
+            bind<P, &Products::snake_conv1d>, bind<P, &Products::snake_conv_transpose>,
+            bind<P, &Products::upsample>,
+            bind<P, &Products::residual_units>, attention, swiglu, sigmoid_gate, tanh_op, rms_norm_modulate,
+            qk_norm_rope, add_gated, release_scratch, bf16};
+}
+
+constexpr Products native{run_vnni, run_bf16}, skx{run_skx_int8, run_skx_bf16}, vnni{run_vnni, run_skx_bf16};
+
+}  // namespace
+
+#if defined(__linux__)
+const Kernels & amx_kernels() {
+    static constexpr Products amx{run_amx, run_amx, avx512::kCols};
+    static const Kernels k = family<amx>("amx", avx512::native_attention);
+    return k;
+}
+#endif
+
 const Kernels & avx512_kernels() {
-    static const Kernels k{"avx512", Precision::F32, avx512::pack, avx512::conv1d, avx512::linear_group,
-                           avx512::conv_transpose, avx512::snake, avx512::snake_conv1d, avx512::snake_conv_transpose,
-                           avx512::residual_units, attention, swiglu, sigmoid_gate, tanh_op, avx512::rms_norm_modulate,
-                           qk_norm_rope, add_gated};
+    static const Kernels k = family<native>("avx512", avx512::native_attention);
+    return k;
+}
+
+const Kernels & avx512_skx_kernels() {
+    static const Kernels k = family<skx>("avx512-skx", avx512::skx_attention);
+    return k;
+}
+
+const Kernels & avx512_vnni_kernels() {
+    static const Kernels k = family<vnni>("avx512-vnni", avx512::skx_attention);
     return k;
 }
 

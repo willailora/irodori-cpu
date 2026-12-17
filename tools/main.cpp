@@ -1,5 +1,5 @@
 // Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md.
-// irodori-cpu: Irodori-TTS v5-Small and v5-Small-MF on the CPU.
+// irodori-cpu: Irodori-TTS v5-Small and its distillations on the CPU.
 
 #include <cstdio>
 #include <exception>
@@ -23,7 +23,11 @@ namespace {
 const char * kUsage =
     "usage: irodori-cpu COMMAND ...\n"
     "  worker MODEL [options]           answers JSON Lines on stdin as speech.cpp's speech worker does\n"
+#ifndef _WIN32
+    "  serve MODEL [MODEL] [options]    serves OpenAI's speech API over HTTP on 127.0.0.1:8080\n"
+#endif
     "  say MODEL --text TEXT -o OUT.wav speaks a text into a WAVE file\n"
+    "  options MODEL [--json]           lists the options a request and the command line take\n"
     "  pull NAME[:TYPE]...              fetches models and prints their paths\n"
     "  voice [--lufs X | --keep-loudness] [--model MODEL] REF.wav... OUT.voice.gguf\n"
     "                                   makes a voice file from recordings\n"
@@ -31,18 +35,25 @@ const char * kUsage =
     "  update [--check]                 installs the latest release\n"
 #endif
     "  --version\n"
-    "MODEL is a .gguf file or one of irodori-tts-v5-mf and irodori-tts-v5, with :q8_0 (the default) or :f16.\n";
+    "MODEL is a .gguf file or one of irodori-tts-v5-mf, irodori-tts-v5, irodori-tts-v5-pdd4 and irodori-tts-v5-pdd2,\n"
+    "with :q8_0 (the default) or :f16.\n";
 
 int command_line(int argc, char ** argv) {
     const std::string command = argc > 1 ? argv[1] : "";
 #ifdef _WIN32
+    // `serve` listens on POSIX sockets (tools/http.cpp), which the Windows build does not have yet: refused before
+    // the model is found or fetched.
+    if (command == "serve") {
+        std::fprintf(stderr, "error: serve is not supported on Windows yet; use worker or say\n");
+        return 1;
+    }
     if (command == "worker" || command == "say" || command == "voice") run_at_full_speed();
     if (command == "worker") {
         _setmode(_fileno(stdin), _O_BINARY);
         _setmode(_fileno(stdout), _O_BINARY);
     }
 #endif
-    if (command == "worker" || command == "say") return irodori::serve(argc, argv);
+    if (command == "worker" || command == "say" || command == "serve" || command == "options") return irodori::serve(argc, argv);
     try {
         if (command == "--version" || command == "version") {
             std::printf("irodori-cpu %s\n", IRODORI_CPU_VERSION);

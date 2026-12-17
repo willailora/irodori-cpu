@@ -12,12 +12,6 @@
 #include "avx512.h"
 #include "parallel.h"
 
-#if defined(__clang__)
-#define UNROLL _Pragma("unroll")
-#else
-#define UNROLL _Pragma("GCC unroll 16")
-#endif
-
 namespace irodori {
 namespace avx512 {
 
@@ -51,14 +45,14 @@ template <typename T> class Scratch {
 public:
     T * get(int64_t n) {
         if (n > size_) {
-            data_.reset(new T[(size_t) n]);
+            data_ = allocate_pages<T>((size_t) n);
             size_ = n;
         }
         return data_.get();
     }
 
 private:
-    std::unique_ptr<T[]> data_;
+    Pages<T> data_;
     int64_t size_ = 0;
 };
 
@@ -131,7 +125,8 @@ struct Input {
 inline int64_t row_bytes(const Packed & w) {
     switch (w.format) {
         case Format::F32: return w.in * 4;
-        case Format::F16: return w.in * 4;  // its input is float32
+        case Format::F16:
+        case Format::Q8_0: return w.in * 4;  // its input is float32
         case Format::BF16: return even(w.in) * 2;
         case Format::Int8: return blocks(w.in) * kBlock;
     }
@@ -159,17 +154,45 @@ void term_rows(const Term & term, int64_t r0, int64_t nr, int64_t bytes, const v
     }
 }
 
-inline int64_t output_tiles(const Packed & w) { return w.format == Format::Int8 ? tiles8(w.out) : tiles(w.out); }
+using Rows = void(const Product &, int64_t, int64_t, int64_t, int64_t, const void *, const float *);
+Rows run_amx, run_vnni, run_bf16, run_skx_int8, run_skx_bf16;
 
-/** The tiles of p's output columns t_begin to t_end over rows r_begin to r_end. */
-void run_rows(const Product & p, int64_t r_begin, int64_t r_end, int64_t t_begin, int64_t t_end, const void * zeros,
-              const float * zero_scale);
+struct Products {
+    Rows * int8;
+    Rows * bf16;
+    int64_t int8_cols = kCols8;
 
-/** A product with a single output channel, codec.dec.conv_out's (avx512-codec.cpp). */
-void run_rows_out1(const Product & p, int64_t r_begin, int64_t r_end, const void * zeros, const float * zero_scale);
+    int64_t output_tiles(const Packed & w) const {
+        return w.format == Format::Int8 ? (w.out + int8_cols - 1) / int8_cols : tiles(w.out);
+    }
 
-/** The products, shared out to the threads by rows and output tiles. */
-void run(const std::vector<Product> & ps);
+    void conv1d(const float * x, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y) const;
+    void conv1d_spectral(const float * x, int64_t t, const Packed * bins, const float * bias, int64_t dilation, float * y) const;
+    void linear_group(const float * x, int64_t t, const LinearOut * outs, int n, const RmsModulate * mod, float * work) const;
+    void conv_transpose(const float * x, int64_t t, const Packed & w, const float * bias, int64_t stride, float * y) const;
+    void snake_conv1d(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
+                      int64_t dilation, float * y) const;
+    void snake_conv_transpose(const float * x, int64_t t, const Snake & s, float * work, const Packed & w, const float * bias,
+                              int64_t stride, float * y) const;
+    void upsample(const float * x, int64_t t, const Snake * pre, const Packed * w, const float * bias, float * y) const;
+    float * residual_units(float * x, int64_t t, const ResidualUnit * us, int n, float * work) const;
+
+    /** The tiles of p's output columns t_begin to t_end over rows r_begin to r_end. */
+    void run_rows(const Product & p, int64_t r_begin, int64_t r_end, int64_t t_begin, int64_t t_end, const void * zeros,
+                  const float * zero_scale) const;
+
+    /** The products, shared out to the threads by rows and output tiles. */
+    void run(const std::vector<Product> & ps) const;
+
+    /**
+     * A residual unit whose conv1 runs through the DFT (avx512-spectral.cpp), in place: each group of blocks of a phase
+     * reads its input frames as their snakes and writes its sums, so a group's neighbours read the frames beyond it from
+     * copies taken before any is written.
+     */
+    void spectral_unit(float * x, int64_t t, const ResidualUnit & u) const;
+};
+
+void run_rows_out1(const Product & p, int64_t r_begin, int64_t r_end, const void * zeros);
 
 /** conv1d's product: output row r of tap j reads input row r + j d - (k - 1) d / 2, zero beyond the input. */
 Product convolution(const Input & in, int64_t t, const Packed & w, const float * bias, int64_t dilation, float * y);

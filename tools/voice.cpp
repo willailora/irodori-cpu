@@ -1,4 +1,3 @@
-// Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md.
 #include "voice.h"
 
 #include <cstdio>
@@ -50,9 +49,7 @@ int voice(int argc, char ** argv) {
     const Gguf file(model_file(model));
     VoiceRecipe recipe{files, std::nullopt};
     if (!keep) recipe.lufs = lufs ? *lufs : model_lufs(file);
-    const char * why = nullptr;
-    const Kernels kernels = select_kernels(Precision::F32, &why);
-    std::fprintf(stderr, "kernels: %s (%s), f32, %d threads\n", kernels.name, why, threads());
+    const Kernels kernels = select_kernels(Precisions{});
     make_voice_file(file, kernels, recipe, out);
     std::fprintf(stderr, "wrote %s from %zu recording%s\n", out.c_str(), files.size(), files.size() == 1 ? "" : "s");
     return 0;

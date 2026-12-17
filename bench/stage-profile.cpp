@@ -1,5 +1,6 @@
 // Mean times for one warm DiT step or decoder pass on fixed synthetic inputs, grouped by operation and shape.
-//   IRODORI_PRECISION=f32 build/stage-profile <model.gguf> dit|codec [threads [frames [repeats]]]
+//   IRODORI_PRECISION=f32 build/stage-profile <model.gguf> dit|codec[=DECODER] [threads [frames [repeats]]]
+// DECODER is one of the file's codec_decoder, its own (original) by default.
 // The wrappers time whole calls on the caller's thread, including the wait for the last worker.
 
 #include <chrono>
@@ -71,6 +72,12 @@ Kernels instrument() {
         original.snake_conv_transpose(x, t, s, work, w, b, stride, y);
         const double seconds = elapsed(start);
         record(shape("up ", w), seconds, (double) t * w.in * w.out * w.k);
+    };
+    if (k.upsample) k.upsample = [](auto x, auto t, auto s, auto w, auto b, auto y) {
+        const auto start = Clock::now();
+        original.upsample(x, t, s, w, b, y);
+        // The taps' own multiply-adds, as for a residual unit's DFTs.
+        record("up " + std::to_string(w->in) + "x" + std::to_string(w->out), elapsed(start), 2.0 * t * w->in * w->out);
     };
     k.residual_units = [](auto x, auto t, auto units, auto n, auto work) {
         const auto start = Clock::now();
@@ -150,12 +157,16 @@ template <typename F> void measure(int repeats, F run) {
 }  // namespace
 
 int main(int argc, char ** argv) {
-    const std::string stage = argc > 2 ? argv[2] : "";
+    std::string stage = argc > 2 ? argv[2] : "", decoder = kOwnDecoder;
+    if (stage.rfind("codec=", 0) == 0) {
+        decoder = stage.substr(6);
+        stage = "codec";
+    }
     const int workers = argc > 3 ? std::atoi(argv[3]) : 4;
     const int frames = argc > 4 ? std::atoi(argv[4]) : (stage == "dit" ? 240 : 96);
     const int repeats = argc > 5 ? std::atoi(argv[5]) : 5;
     if (argc > 6 || (stage != "dit" && stage != "codec") || workers < 1 || frames < 1 || repeats < 1) {
-        std::fprintf(stderr, "usage: %s <model.gguf> dit|codec [threads [frames [repeats]]]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <model.gguf> dit|codec[=DECODER] [threads [frames [repeats]]]\n", argv[0]);
         return 2;
     }
     try {
@@ -171,7 +182,7 @@ int main(int argc, char ** argv) {
         std::normal_distribution<float> unit;
         for (float & v : x) v = unit(g);
         if (stage == "codec") {
-            Codec codec(model, k);
+            Codec codec(model, k, decoder);
             measure(repeats, [&] { codec.decode(x); });
         } else {
             Dit dit(model, k);
@@ -182,7 +193,7 @@ int main(int argc, char ** argv) {
             c.speaker.resize(c.speaker_tokens * 768, 0.08f);
             const auto prepared = dit.prepare(c);
             const std::vector<Branch> branches(1);
-            measure(repeats, [&] { dit.velocity(x, frames, 1.0f, 0.25f, prepared, branches); });
+            measure(repeats, [&] { dit.velocity(x, frames, {1.0f, 0.25f}, prepared, branches); });
         }
     } catch (const std::exception & e) {
         std::fprintf(stderr, "error: %s\n", e.what());

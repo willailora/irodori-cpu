@@ -1,6 +1,6 @@
 # Modified in 2026 by willailora for the Windows (MSVC) and AVX2 build; see the Windows section of README.md.
 cmake_minimum_required(VERSION 3.20)
-project(irodori-cpu VERSION 0.1.7 LANGUAGES CXX)
+project(irodori-cpu VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,8 +9,11 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 find_package(Threads REQUIRED)
 if(MSVC)
-    add_compile_options(/utf-8 /permissive- /MP4)
+    # /wd4068: the upstream sources hint GCC and Clang with pragmas MSVC does not know.
+    add_compile_options(/utf-8 /permissive- /MP4 /wd4068)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+    # __builtin_clz and __builtin_ctz for the upstream sources that use them.
+    add_compile_options(/FI${CMAKE_SOURCE_DIR}/src/msvc-compat.h)
 endif()
 configure_file(tools/version.h.in ${CMAKE_BINARY_DIR}/generated/version.h)
 # What `update` trusts and where it looks, compiled in; a rehearsal of the release steps builds with others.
@@ -25,12 +28,15 @@ option(IRODORI_STATIC_RUNTIME "Link libstdc++ and libgcc statically" OFF)
 add_library(irodori STATIC
     src/gguf.cpp
     src/codec.cpp
+    src/codec-conv.cpp
     src/dit.cpp
     src/linear.cpp
     src/speaker.cpp
     src/duration.cpp
     src/unicode.cpp
     src/text-normalizer.cpp
+    src/sentences.cpp
+    src/speaking.cpp
     src/tokenizer.cpp
     src/text-encoder.cpp
     src/sampler.cpp
@@ -39,40 +45,138 @@ add_library(irodori STATIC
     src/json.cpp
     src/stages.cpp
     src/wav.cpp
+    src/audio/opus.cpp
+    src/audio/opus-range.cpp
+    src/audio/opus-celt.cpp
+    src/audio/opus-pitch.cpp
+    src/audio/opus-analysis.cpp
+    src/audio/opus-mdct.cpp
+    src/audio/opus-energy.cpp
+    src/audio/opus-allocation.cpp
+    src/audio/opus-pvq.cpp
+    src/audio/opus-silk.cpp
+    src/audio/opus-silk-tables.cpp
+    src/audio/opus-silk-lsf.cpp
+    src/audio/opus-silk-code.cpp
+    src/audio/opus-silk-analysis.cpp
+    src/audio/opus-silk-quant.cpp
+    src/audio/pcm.cpp
+    src/audio/flac.cpp
     src/resample.cpp
     src/loudness.cpp
     src/encoder.cpp
     src/voice-file.cpp
+    src/parallel.cpp
+    src/cores.cpp
+    src/pages.cpp
     src/kernels/dispatch.cpp
     src/kernels/plain.cpp
+    src/kernels/plain-upsample.cpp
+    src/audio/fft.cpp
+    src/audio/mp3-tables.cpp
+    src/audio/mp3-huffman-tables.cpp
+    src/audio/mp3-huffman.cpp
+    src/audio/mp3-filterbank.cpp
+    src/audio/mp3-psycho.cpp
+    src/audio/mp3-scalefac.cpp
+    src/audio/mp3-quant.cpp
+    src/audio/mp3.cpp
+    src/audio/aac-tables.cpp
+    src/audio/aac-huffman-tables.cpp
+    src/audio/aac-huffman.cpp
+    src/audio/aac-tns.cpp
+    src/audio/aac-mdct.cpp
+    src/audio/aac-psycho.cpp
+    src/audio/aac-quant.cpp
+    src/audio/aac.cpp
 )
-if(WIN32)
-    option(IRODORI_WINDOWS_POOL "Use the Windows system thread pool instead of persistent worker threads" OFF)
-endif()
-if(WIN32 AND IRODORI_WINDOWS_POOL)
-    target_sources(irodori PRIVATE src/parallel-win.cpp)
-else()
-    target_sources(irodori PRIVATE src/parallel.cpp)
-endif()
-# Only the ISA's own files are built for it; the rest runs on any CPU of the architecture.
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    set(AVX512_SOURCES src/kernels/avx512.cpp src/kernels/avx512-products.cpp src/kernels/avx512-codec.cpp src/kernels/avx512-pack.cpp)
-    target_sources(irodori PRIVATE ${AVX512_SOURCES})
-    if(WIN32)
-        set(AVX2_SOURCES src/kernels/avx2/avx2.cpp src/kernels/avx2/pack.cpp src/kernels/avx2/products.cpp)
-        target_sources(irodori PRIVATE ${AVX2_SOURCES})
-        if(MSVC)
-            # MSVC accepts explicit AVX-512 intrinsics. /arch:AVX512 would also affect shared inline functions.
-            set_source_files_properties(${AVX2_SOURCES} PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
-            target_compile_definitions(irodori PRIVATE IRODORI_AVX_VNNI)
-            # The upstream sources use GCC unroll pragmas and (char) 0x80 for the int8 sign bit.
-            set_source_files_properties(${AVX512_SOURCES} PROPERTIES COMPILE_OPTIONS "/wd4068;/wd4310")
-        else()
-            set_source_files_properties(${AVX2_SOURCES} PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
-        endif()
+# Only the ISA's own files are built for it; the rest runs on any CPU of the architecture. An inline function or a
+# template's instance that a file uses, such as std::vector<float>::assign, is built in every file that uses it and kept
+# once by the linker, from whichever file it meets first: kept from an ISA's file, it holds that ISA's instructions and
+# stands in for every other caller. main of 2026-12-16 so stopped with SIGILL on a Zen 3, with the plain kernels too, in
+# the duration predictor's assign, built with AVX-512. On Linux each ISA's files are therefore linked into one object
+# first, their section groups made ordinary sections and every symbol made local but those the other files call; GCC
+# makes a static of an inline function a unique global, which objcopy keeps global, unless told not to.
+function(add_isa NAME FLAGS)
+    add_library(${NAME} OBJECT ${ARGN})
+    target_include_directories(${NAME} PRIVATE src)
+    target_compile_options(${NAME} PRIVATE -Wall -Wextra ${FLAGS} $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(linked ${CMAKE_BINARY_DIR}/${NAME}.o)
+        add_custom_command(OUTPUT ${linked}
+            COMMAND ${CMAKE_LINKER} -r --force-group-allocation -o ${linked}.all $<TARGET_OBJECTS:${NAME}>
+            COMMAND ${CMAKE_OBJCOPY} --wildcard --keep-global-symbol=_ZN7irodori*_kernelsEv
+                    --keep-global-symbol=_ZN7irodori4avx2*_vnniE* ${linked}.all ${linked}
+            DEPENDS ${NAME} $<TARGET_OBJECTS:${NAME}>
+            COMMAND_EXPAND_LISTS VERBATIM)
+        target_sources(irodori PRIVATE ${linked})
+    else()
+        target_sources(irodori PRIVATE $<TARGET_OBJECTS:${NAME}>)
     endif()
-    if(NOT MSVC)
-        set_source_files_properties(${AVX512_SOURCES} PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512bf16;-mavx512vnni;-mfma")
+endfunction()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    # The sets of AVX-512 call into each other's files, so they are one object; a file's own instructions come from the
+    # flags it adds.
+    set(AVX512_SOURCES src/kernels/avx512.cpp src/kernels/avx512-products.cpp src/kernels/avx512-codec.cpp
+        src/kernels/avx512-pack.cpp src/kernels/avx512-spectral.cpp src/kernels/avx512-upsample.cpp src/kernels/avx512-skx.cpp src/kernels/avx512-vnni.cpp
+        src/kernels/avx512-bf16.cpp)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        list(APPEND AVX512_SOURCES src/kernels/amx.cpp)
+        set_source_files_properties(src/kernels/amx.cpp PROPERTIES COMPILE_OPTIONS "-mamx-tile;-mamx-int8;-mamx-bf16")
+    endif()
+    if(MSVC)
+        # MSVC takes the AVX-512 intrinsics a file writes without /arch:AVX512, which would also build the inline
+        # functions those files share with the rest for AVX-512 and stop a CPU without it. The AVX2 files are built
+        # with /arch:AVX2, where vpdpbusd's intrinsic needs no flag; /fp:precise, the default, contracts nothing.
+        set(AVX2_SOURCES src/kernels/avx2.cpp src/kernels/avx2-products.cpp src/kernels/avx2-codec.cpp src/kernels/avx2-pack.cpp
+            src/kernels/avx2-spectral.cpp src/kernels/avx2-upsample.cpp src/kernels/avx-vnni.cpp)
+        target_sources(irodori PRIVATE ${AVX512_SOURCES} ${AVX2_SOURCES})
+        # The upstream sources use GCC unroll pragmas and (char) 0x80 for the int8 sign bit.
+        set_source_files_properties(${AVX2_SOURCES} PROPERTIES COMPILE_OPTIONS "/arch:AVX2;/wd4068;/wd4310")
+        set_source_files_properties(${AVX512_SOURCES} PROPERTIES COMPILE_OPTIONS "/wd4068;/wd4310")
+    else()
+        add_isa(kernels-avx512 "-mavx512f;-mavx512bw;-mavx512vl;-mfma" ${AVX512_SOURCES})
+        set_source_files_properties(src/kernels/avx512-vnni.cpp PROPERTIES COMPILE_OPTIONS "-mavx512vnni")
+        set_source_files_properties(src/kernels/avx512-bf16.cpp PROPERTIES COMPILE_OPTIONS "-mavx512bf16")
+        # No contraction of a product and a sum into an FMA the code does not write, so that int8 keeps plain's values.
+        add_isa(kernels-avx2 "-mavx2;-mfma;-mf16c;-ffp-contract=off"
+            src/kernels/avx2.cpp src/kernels/avx2-products.cpp src/kernels/avx2-codec.cpp src/kernels/avx2-pack.cpp
+            src/kernels/avx2-spectral.cpp src/kernels/avx2-upsample.cpp)
+        add_isa(kernels-avx-vnni "-mavx2;-mfma;-mf16c;-mavxvnni;-ffp-contract=off" src/kernels/avx-vnni.cpp)
+    endif()
+endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+    # The neon set runs on ARMv8.0, so that its files, which the sets above it share, reach any CPU of the architecture.
+    # No contraction: GCC fuses a mul and an add of two intrinsics by default, and the DFTs must round as the plain ones.
+    set(NEON_SOURCES src/kernels/neon.cpp src/kernels/neon-attention.cpp src/kernels/neon-codec.cpp src/kernels/neon-pack.cpp src/kernels/neon-products.cpp src/kernels/neon-spectral.cpp src/kernels/neon-tiles.cpp src/kernels/neon-upsample.cpp src/kernels/dotprod.cpp src/kernels/i8mm.cpp)
+    target_sources(irodori PRIVATE ${NEON_SOURCES})
+    set_source_files_properties(${NEON_SOURCES} PROPERTIES COMPILE_OPTIONS "-march=armv8-a;-ffp-contract=off")
+    # A set's tiles, which alone hold its instructions and include nothing but neon-block.h.
+    target_sources(irodori PRIVATE src/kernels/dotprod-tiles.cpp src/kernels/i8mm-tiles.cpp)
+    set_source_files_properties(src/kernels/dotprod-tiles.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod;-ffp-contract=off")
+    set_source_files_properties(src/kernels/i8mm-tiles.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod+i8mm+bf16;-ffp-contract=off")
+    # SME needs a compiler and a runtime that know it (GCC 11 does not); without them the set is left out, which the
+    # i8mm set's note says on a CPU that has it.
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_REQUIRED_FLAGS "-march=armv8.2-a+dotprod+i8mm+bf16+sme2")
+    check_cxx_source_compiles("
+        #include <arm_sme.h>
+        __arm_new(\"za\") __arm_locally_streaming void f(float * y) {
+            svzero_za();
+            const svfloat32x2_t v = svld1_f32_x2(svptrue_c32(), y);
+            svmopa_za32_f32_m(0, svptrue_b32(), svptrue_b32(), svget2_f32(v, 0), svget2_f32(v, 1));
+            svst1_hor_za32(0, 0, svptrue_b32(), y);
+        }
+        int main() { float y[64] = {}; f(y); }" IRODORI_HAS_SME)
+    unset(CMAKE_REQUIRED_FLAGS)
+    if(IRODORI_HAS_SME)
+        target_sources(irodori PRIVATE src/kernels/sme.cpp src/kernels/sme-tiles.cpp)
+        set_source_files_properties(src/kernels/sme.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8-a;-ffp-contract=off")
+        set_source_files_properties(src/kernels/sme-tiles.cpp PROPERTIES COMPILE_OPTIONS "-march=armv8.2-a+dotprod+i8mm+bf16+sme2;-ffp-contract=off")
+        set_source_files_properties(src/kernels/dispatch.cpp PROPERTIES COMPILE_DEFINITIONS IRODORI_SME)
+    endif()
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set_source_files_properties(src/kernels/plain.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
     endif()
 endif()
 target_include_directories(irodori PUBLIC src)
@@ -84,13 +188,27 @@ endif()
 target_link_libraries(irodori PUBLIC Threads::Threads)
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    add_executable(peak bench/peak.cpp)
     if(MSVC)
+        # bench/peak.cpp is written with GCC's target attributes and inline assembly; MSVC builds its own.
+        add_executable(peak bench/peak-win.cpp bench/peak-avx2.cpp)
         target_include_directories(peak PRIVATE src)
-        target_sources(peak PRIVATE bench/peak-avx2.cpp)
         set_source_files_properties(bench/peak-avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+    else()
+        add_executable(peak bench/peak.cpp)
     endif()
     target_link_libraries(peak PRIVATE Threads::Threads)
+endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+    add_executable(peak-arm bench/peak-arm.cpp)
+    target_link_libraries(peak-arm PRIVATE Threads::Threads)
+    # Elsewhere the assembler is told a probe's instructions where they stand; Apple's takes them from the flags alone.
+    if(APPLE)
+        set(PEAK_ARM_ARCH armv8.2-a+dotprod+i8mm+bf16)
+        if(IRODORI_HAS_SME)
+            string(APPEND PEAK_ARM_ARCH +sme2)
+        endif()
+        target_compile_options(peak-arm PRIVATE -march=${PEAK_ARM_ARCH})
+    endif()
 endif()
 
 add_executable(attention-bench bench/attention.cpp)
@@ -111,7 +229,14 @@ else()
     target_compile_options(irodori-release PRIVATE -Wall -Wextra)
 endif()
 
-add_executable(irodori-cpu tools/main.cpp tools/serve.cpp tools/models.cpp tools/voice.cpp tools/update.cpp)
+add_executable(irodori-cpu tools/main.cpp tools/serve.cpp tools/worker.cpp tools/models.cpp tools/voice.cpp tools/update.cpp
+    tools/server.cpp tools/speech-output.cpp)
+# `serve` listens on POSIX sockets; the Windows build refuses the command (tools/http-win.cpp).
+if(WIN32)
+    target_sources(irodori-cpu PRIVATE tools/http-win.cpp)
+else()
+    target_sources(irodori-cpu PRIVATE tools/http.cpp)
+endif()
 target_include_directories(irodori-cpu PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(irodori-cpu PRIVATE irodori irodori-release)
 if(IRODORI_STATIC_RUNTIME AND NOT MSVC)
@@ -130,10 +255,18 @@ target_link_libraries(dit-check PRIVATE irodori)
 add_executable(text-check tests/text-check.cpp)
 target_link_libraries(text-check PRIVATE irodori)
 
+add_executable(sentences-check tests/sentences-check.cpp)
+target_link_libraries(sentences-check PRIVATE irodori)
+add_executable(parallel-check tests/parallel-check.cpp)
+target_link_libraries(parallel-check PRIVATE irodori)
+
+add_executable(stream-encode tests/stream-encode.cpp)
+target_link_libraries(stream-encode PRIVATE irodori)
+
 add_executable(voice-check tests/voice-check.cpp)
 target_link_libraries(voice-check PRIVATE irodori)
 
-add_executable(kernels-check tests/kernels-check.cpp)
+add_executable(kernels-check tests/kernels-check.cpp tests/kernels-check-codec.cpp)
 target_link_libraries(kernels-check PRIVATE irodori)
 
 add_executable(synthesis-check tests/synthesis-check.cpp)
@@ -151,4 +284,11 @@ target_link_libraries(update-check PRIVATE irodori-release)
 if(WIN32)
     target_include_directories(signature-check PRIVATE tools)
     target_include_directories(update-check PRIVATE tools)
+endif()
+# These two run other programs through fork and wait, which Windows lacks.
+if(NOT WIN32)
+    add_executable(opus-check tests/opus-check.cpp)
+    target_link_libraries(opus-check PRIVATE irodori)
+    add_executable(audio-check tests/audio-check.cpp)
+    target_link_libraries(audio-check PRIVATE irodori)
 endif()
